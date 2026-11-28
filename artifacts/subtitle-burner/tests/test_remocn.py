@@ -62,8 +62,13 @@ def test_the_vendored_tree_adds_no_npm_dependency():
         for m in re.findall(r'from "([^".][^"]*)"', f.read_text(encoding="utf-8")):
             imports.add(m.split("/")[0] if not m.startswith("@") else "/".join(m.split("/")[:2]))
     external = {i for i in imports if not i.startswith(".")}
-    assert external <= {"react", "remotion", "@remotion/google-fonts"}, \
-        f"the vendored tree wants {external - {'react', 'remotion', '@remotion/google-fonts'}}"
+    # Checked against what package.json actually has, not a list written out
+    # by hand. The hand-written list said the caption family added
+    # @remotion/captions -- which the project has installed and uses. The
+    # point of this test is "no NEW package", and only package.json knows.
+    wanted = external - deps
+    assert not wanted, (
+        f"the vendored tree wants {wanted}, which package.json does not have")
 
 
 def test_no_alias_import_survived_the_vendoring():

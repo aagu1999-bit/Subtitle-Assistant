@@ -15,6 +15,7 @@ import { OnScreenMessagesLook } from "./looks/OnScreenMessages";
 import { SplitTextLook } from "./looks/SplitText";
 import * as Bits from "./looks/bits";
 import { XFollowCardLook } from "./looks/XFollowCard";
+import { CaptionTrack } from "./looks/CaptionTrack";
 
 type DurProps = { duration?: number };
 
@@ -51,6 +52,10 @@ export const RemotionRoot: React.FC = () => (
     />
     {/* remocn, vendored. 13 real content props -- the first look here that
         does not have to invent what it was not told. */}
+    {/* The whole caption track, one composition for all 31 remocn styles.
+        Length comes from `duration` like every other composition here. */}
+    <Composition id="CaptionTrack" component={CaptionTrack} durationInFrames={150}
+      defaultProps={{ duration: 5, style: "karaoke" }} {...NINE_BY_SIXTEEN} />
     <Composition id="XFollowCard" component={XFollowCardLook} durationInFrames={150}
       defaultProps={{ duration: 5 }} {...NINE_BY_SIXTEEN} />
     <Composition id="NumberCounter" component={NumberCounterLook} durationInFrames={90}
