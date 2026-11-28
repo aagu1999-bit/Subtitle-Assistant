@@ -292,3 +292,44 @@ def test_a_photo_entry_that_is_not_a_subject_is_dropped(app_mod, recs, monkeypat
         {"photos": ["a market in Lagos", {"nope": 1}, ["also nope"]]}))
     assert seen["queries"] == ["a market in Lagos"], seen["queries"]
     assert got["photos"] == ["s0.png"]
+
+
+# ---- the caption looks ------------------------------------------------------
+
+CAPTION_LOOKS = ("WordHighlightCaptions", "PoppingWordCaptions")
+
+
+@pytest.mark.parametrize("rid", CAPTION_LOOKS)
+def test_a_caption_look_can_be_told_what_was_said(app_mod, recs, rid):
+    got = content_of(app_mod, app_mod._remotion_look_props(
+        recs[rid], "", None, {"spoken": ["I", "built", "this", "in", "one", "weekend"]}))
+    assert got["spoken"] == ["I", "built", "this", "in", "one", "weekend"]
+
+
+@pytest.mark.parametrize("rid", CAPTION_LOOKS)
+def test_a_caption_look_given_nothing_keeps_its_demo_line(app_mod, recs, rid):
+    got = content_of(app_mod, app_mod._remotion_look_props(recs[rid], "", None, None))
+    assert "spoken" not in got
+
+
+@pytest.mark.parametrize("wrapper", ["WordHighlightCaptions.tsx", "PoppingWordCaptions.tsx"])
+def test_the_demo_line_is_only_a_fallback_now(wrapper):
+    """It was the wrapper, not the element, that was hardcoded: `captions` is
+    a required prop on both elements and the wrapper always passed the same
+    seven tokens."""
+    src = code(LOOKS / wrapper)
+    assert "DEMO_CAPTIONS" in src, "the demo line is not named as a fallback"
+    assert "captionsFromWords(spoken" in src, "spoken words never become captions"
+    # the demo array must not be what is passed when words were supplied
+    passed = src[src.index("captions={"):src.index("combineTokensWithinMilliseconds")]
+    assert "spoken" in passed, f"{wrapper} still hands over a fixed array"
+
+
+def test_words_become_captions_spread_across_the_clip():
+    """The helper is TypeScript, so this reads it rather than running it --
+    enough to catch the shape going wrong."""
+    src = code(LOOKS / "captions-from-words.ts")
+    assert "timestampMs" in src and "startMs" in src and "endMs" in src
+    assert "confidence: null" in src, "@remotion/captions requires the field"
+    assert "filter" in src, "empty words would become empty caption tokens"
+    assert "durationInFrames / fps" in src, "timings are not tied to the clip"

@@ -3,13 +3,12 @@ import { WordHighlightCaptions } from "./word-highlight-captions.element";
 import React from "react";
 import { useVideoConfig } from "remotion";
 import { LookFrame } from "./LookFrame";
+import { captionsFromWords } from "./captions-from-words";
+import type { Caption } from "@remotion/captions";
 
-export const WordHighlightCaptionsLook: React.FC<Partial<Tokens>> = (tokens) => {
-  const { durationInFrames } = useVideoConfig();
-  return (
-    <LookFrame tokens={tokens} align="lower">
-    <WordHighlightCaptions
-      captions={[{
+/** The line this look always said, whatever the video was about.
+ *  Kept only so a caption look with nothing to say still previews. */
+const DEMO_CAPTIONS: Caption[] = [{
         text: "Captions",
         startMs: 0,
         endMs: 800,
@@ -51,7 +50,20 @@ export const WordHighlightCaptionsLook: React.FC<Partial<Tokens>> = (tokens) => 
         endMs: 6500,
         timestampMs: 5800,
         confidence: null
-      }]}
+      }];
+
+export const WordHighlightCaptionsLook: React.FC<
+  Partial<Tokens> & { spoken?: readonly string[] }
+> = ({ spoken, ...tokens }) => {
+  const { durationInFrames, fps } = useVideoConfig();
+  return (
+    <LookFrame tokens={tokens} align="lower">
+    <WordHighlightCaptions
+      captions={
+        spoken && spoken.length > 0
+          ? captionsFromWords(spoken, durationInFrames, fps)
+          : DEMO_CAPTIONS
+      }
       combineTokensWithinMilliseconds={800}
       width={682}
       durationInFrames={durationInFrames}

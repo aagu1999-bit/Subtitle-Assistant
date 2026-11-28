@@ -20625,10 +20625,24 @@ REMOTION_RECIPES = (
      }},
     {"id": "WordHighlightCaptions",
      "words": ("word highlight caption", "highlight captions", "karaoke caption"),
-     "dur": 7.0, "place": "full"},
+     "dur": 7.0, "place": "full",
+     # Both elements already took `captions`; it was the wrapper that
+     # handed them "Captions can move with every spoken word." Timings are
+     # spread evenly across the clip -- a look is built before _place_plan
+     # decides where it goes, so there is no "what was said here" to read.
+     "fields": {
+         "spoken": {"type": "lines", "max_lines": 14, "max": 24},
+     }},
     {"id": "PoppingWordCaptions",
      "words": ("popping caption", "popping word", "pop captions"),
-     "dur": 7.0, "place": "full"},
+     "dur": 7.0, "place": "full",
+     # Both elements already took `captions`; it was the wrapper that
+     # handed them "Captions can move with every spoken word." Timings are
+     # spread evenly across the clip -- a look is built before _place_plan
+     # decides where it goes, so there is no "what was said here" to read.
+     "fields": {
+         "spoken": {"type": "lines", "max_lines": 14, "max": 24},
+     }},
     {"id": "PolaroidPictures",
      "words": ("polaroid",),
      "dur": 5.0, "place": "full",
