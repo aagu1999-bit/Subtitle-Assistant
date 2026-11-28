@@ -20560,13 +20560,49 @@ REMOTION_RECIPES = (
      "dur": 3.0, "place": "full"},
     {"id": "NumberCounter",
      "words": ("number counter", "counting number", "counter"),
-     "dur": 3.0, "place": "full"},
+     "dur": 3.0, "place": "full",
+     # It counted to 24813 because that was written into the component. A
+     # counter with nothing to count is the clearest case of a look showing
+     # a figure the user never gave it.
+     # prefix/suffix are units -- "$", "%", "K", "+" -- and are glued
+     # straight on, because _look_content normalises whitespace out of every
+     # text field. A phrase like " raised" would render "400,000raised", so
+     # the cap is short enough to say that is not what they are for.
+     "fields": {
+         "to":     {"type": "number", "min": 0, "max": 999_999_999},
+         "prefix": {"type": "text", "max": 3},
+         "suffix": {"type": "text", "max": 3},
+     }},
     {"id": "VerticalBarChart",
      "words": ("bar chart", "vertical bar", "bar graph"),
-     "dur": 4.0, "place": "full"},
+     "dur": 4.0, "place": "full",
+     # Three bars labelled Jonny, Igor and Mehmet, read from module scope.
+     "fields": {
+         "bars": {"type": "rows", "max_rows": 6,
+                  "required": ("label", "value"),
+                  "cols": {
+                      "label":       {"type": "text", "max": 14},
+                      "value":       {"type": "number", "min": 0, "max": 999_999_999},
+                      "highlighted": {"type": "flag"},
+                  }},
+     }},
     {"id": "LineChart",
      "words": ("line chart", "line graph", "trend line"),
-     "dur": 4.0, "place": "full"},
+     "dur": 4.0, "place": "full",
+     # Mar..Sep, 24..74, against a hardcoded 20-80 axis that silently clipped
+     # anything else. Two readings minimum -- a line needs two ends.
+     "fields": {
+         "series": {"type": "rows", "max_rows": 12,
+                    "required": ("label", "value"),
+                    "cols": {
+                        "label": {"type": "text", "max": 10},
+                        "value": {"type": "number", "min": -999_999_999,
+                                  "max": 999_999_999},
+                    }},
+         # The badge on the last reading was `{value}K`, hardcoded, so a
+         # series of 3300 rendered "3300K".
+         "unit": {"type": "text", "max": 4},
+     }},
     {"id": "WordHighlightCaptions",
      "words": ("word highlight caption", "highlight captions", "karaoke caption"),
      "dur": 7.0, "place": "full"},
@@ -21168,30 +21204,64 @@ def _look_content(rec: dict, content) -> dict:
       - a picture is resolved through our own staging, so what reaches the
         component is a file we fetched; a raw URL from model output is never
         handed to <Img src=...>
+      - `rows` is a table (a chart's bars, a list of messages). Each column
+        goes through exactly the same clamping as a top-level field, because
+        a number inside a chart row is every bit as publishable as one beside
+        it -- that is the whole point of the charts taking real data.
     """
     fields = rec.get("fields") or {}
     if not fields or not isinstance(content, dict):
         return {}
     out: dict = {}
     pictures: list[tuple[str, str]] = []
+
+    _MISSING = object()
+
+    def scalar(spec: dict, raw):
+        """One declared value, clamped. _MISSING means 'drop it'."""
+        kind = spec.get("type", "text")
+        if kind == "text":
+            val = " ".join(str(raw).split())[: int(spec.get("max", 80))]
+            return val if val else _MISSING
+        if kind == "flag":
+            return bool(raw)
+        if kind == "number":
+            try:
+                n = float(raw)
+            except (TypeError, ValueError):
+                return _MISSING
+            lo, hi = spec.get("min", 0), spec.get("max", 99_999_999)
+            return int(max(lo, min(hi, n)))
+        return _MISSING
+
     for key, raw in content.items():
         spec = fields.get(key)
         if spec is None or raw is None:
             continue                      # undeclared: not ours to forward
         kind = spec.get("type", "text")
-        if kind == "text":
-            val = " ".join(str(raw).split())[: int(spec.get("max", 80))]
-            if val:
+        if kind in ("text", "flag", "number"):
+            val = scalar(spec, raw)
+            if val is not _MISSING:
                 out[key] = val
-        elif kind == "flag":
-            out[key] = bool(raw)
-        elif kind == "number":
-            try:
-                n = float(raw)
-            except (TypeError, ValueError):
-                continue
-            lo, hi = spec.get("min", 0), spec.get("max", 99_999_999)
-            out[key] = int(max(lo, min(hi, n)))
+        elif kind == "rows":
+            cols = spec.get("cols") or {}
+            rows = []
+            for item in (raw if isinstance(raw, list) else [])[: int(spec.get("max_rows", 6))]:
+                if not isinstance(item, dict):
+                    continue
+                row = {}
+                for ck, cspec in cols.items():
+                    if ck not in item or item[ck] is None:
+                        continue
+                    val = scalar(cspec, item[ck])
+                    if val is not _MISSING:
+                        row[ck] = val
+                # A row missing the columns the component needs to draw is
+                # worse than no row: it renders as a blank bar with no label.
+                if all(c in row for c in (spec.get("required") or cols.keys())):
+                    rows.append(row)
+            if rows:
+                out[key] = rows
         elif kind == "picture":
             q = " ".join(str(raw).split())[:80]
             if q:
@@ -26569,9 +26639,10 @@ def _look_still_frames(rec: dict) -> list[int]:
     """Frames to try, best first.
 
     Every composition is 30fps and takes its length from a `duration` prop
-    (Root.tsx: durationInFrames = duration * 30). 60% through clears the
-    entrance -- and for the two caption looks, lands mid-phrase rather than on
-    the gap between words.
+    (Root.tsx: durationInFrames = duration * 30). 78% through is after the
+    slowest entrance and before any exit: the bar chart staggers its bars by
+    24 frames each, so at 60% its third bar was still a stub, and the fade
+    out is 0.3s (tokens.TIMING) which is the last 9 frames of a 4s look.
 
     More than one, because the WebGL looks do not always paint. Lightning
     measured fully transparent at frames 20, 40 and 100 and fully opaque at 5,
@@ -26581,7 +26652,7 @@ def _look_still_frames(rec: dict) -> list[int]:
     dur = float(rec.get("dur") or 4.0)
     last = max(2, int(dur * 30) - 1)
     seen, out = set(), []
-    for frac in (0.6, 0.45, 0.75, 0.3, 0.9):
+    for frac in (0.78, 0.6, 0.9, 0.45, 0.3):
         f = max(1, min(last, int(dur * 30 * frac)))
         if f not in seen:
             seen.add(f)

@@ -212,10 +212,17 @@ LOOK_WRAPPERS = ("NumberCounter", "LineChart", "NameLowerThird", "VerticalBarCha
 def test_every_look_wrapper_accepts_the_project_look():
     """These were `React.FC` with no props at all, so the token props the app
     sends arrived at a component that discarded them. One place to change the
-    brand is not the same as the brand reaching a project."""
+    brand is not the same as the brand reaching a project.
+
+    Matched on the type parameter rather than the exact string it used to be:
+    a wrapper that also takes content -- `Partial<Tokens> & {bars?: ...}` --
+    still accepts the project's look, and the charts now do."""
     for name in LOOK_WRAPPERS:
         src = (REMOTION / "src" / "looks" / f"{name}.tsx").read_text(encoding="utf-8")
-        assert f"{name}Look: React.FC<Partial<Tokens>>" in src, f"{name} still takes no props"
+        m = re.search(rf"{name}Look:\s*React\.FC<(.+?)>\s*=", src, re.S)
+        assert m, f"{name} still takes no props"
+        assert "Partial<Tokens>" in m.group(1), (
+            f"{name} takes props but not the project's look: {m.group(1)!r}")
         assert "<LookFrame tokens={tokens}" in src, f"{name} accepts them and drops them"
 
 

@@ -14,13 +14,25 @@ const {fontFamily} = loadFont('normal', {
 	weights: ['700', '800'],
 });
 
-const data = [
+export type BarDatum = {
+	readonly label: string;
+	readonly value: number;
+	readonly highlighted?: boolean;
+};
+
+/**
+ * What the chart draws when nobody says otherwise.
+ *
+ * This used to be `const data`, read straight out of module scope by the
+ * component -- so every bar chart this app has ever rendered said Jonny,
+ * Igor and Mehmet, in someone's published video. A chart is the one look
+ * where that is not merely wrong but reads as data the user is asserting.
+ */
+const DEFAULT_BARS: readonly BarDatum[] = [
 	{highlighted: false, label: 'Jonny', value: 34},
 	{highlighted: false, label: 'Igor', value: 89},
 	{highlighted: true, label: 'Mehmet', value: 163},
 ];
-
-const maxValue = Math.max(...data.map(({value}) => value));
 
 const growthEasing = Easing.spring({
 	damping: 14.5,
@@ -34,7 +46,8 @@ const Bar: React.FC<{
 	readonly highlighted: boolean;
 	readonly label: string;
 	readonly value: number;
-}> = ({animationDelay, highlighted, label, value}) => {
+	readonly maxValue: number;
+}> = ({animationDelay, highlighted, label, value, maxValue}) => {
 	const frame = useCurrentFrame();
 	const barAnimationStart = 22 + animationDelay;
 	const barAnimationEnd =
@@ -170,9 +183,12 @@ const Bar: React.FC<{
 	);
 };
 
-const VerticalBarChartInner: React.FC<InteractiveTransformProps> = ({
-	style,
-}) => {
+const VerticalBarChartInner: React.FC<
+	InteractiveTransformProps & {readonly bars?: readonly BarDatum[]}
+> = ({style, bars}) => {
+	const rows = bars && bars.length > 0 ? bars : DEFAULT_BARS;
+	// Guarded: a single bar of value 0 would divide every height by zero.
+	const maxValue = Math.max(1, ...rows.map(({value}) => value));
 	return (
 		<Interactive.Div
 			name="Background"
@@ -232,7 +248,7 @@ const VerticalBarChartInner: React.FC<InteractiveTransformProps> = ({
 							}}
 						/>
 					</div>
-					{data.map(({highlighted, label, value}, index) => (
+					{rows.map(({highlighted, label, value}, index) => (
 						<div
 							key={label}
 							style={{
@@ -242,9 +258,10 @@ const VerticalBarChartInner: React.FC<InteractiveTransformProps> = ({
 						>
 							<Bar
 								animationDelay={index * 24}
-								highlighted={highlighted}
+								highlighted={Boolean(highlighted)}
 								label={label}
 								value={value}
+								maxValue={maxValue}
 							/>
 						</div>
 					))}

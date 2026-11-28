@@ -14,7 +14,14 @@ const {fontFamily} = loadFont('normal', {
 	weights: ['700', '800'],
 });
 
-const data = [
+export type LinePoint = {readonly label: string; readonly value: number};
+
+/**
+ * The series the chart drew when nobody could say otherwise -- read straight
+ * out of module scope, so every line chart this app rendered was Mar..Sep,
+ * 24..74, in someone's published video.
+ */
+const DEFAULT_POINTS: readonly LinePoint[] = [
 	{label: 'Mar', value: 24},
 	{label: 'Apr', value: 32},
 	{label: 'May', value: 29},
@@ -27,9 +34,33 @@ const data = [
 const CHART_WIDTH = 1600;
 const CHART_HEIGHT = 640;
 const CHART_SIDE_PADDING = 16;
-const MIN_VALUE = 20;
-const MAX_VALUE = 80;
-const Y_AXIS_VALUES = [80, 60, 40, 20];
+// The axis the default series was drawn against. Kept exactly as it was, so
+// a chart given no data renders identically to before.
+const DEFAULT_AXIS = {min: 20, max: 80, ticks: [80, 60, 40, 20]} as const;
+
+/**
+ * An axis that actually contains the caller's numbers.
+ *
+ * Fixed 20..80 bounds silently clipped anything outside them: a series of
+ * real revenue figures would have drawn off the top of the chart, or flat
+ * along it, and still looked like a chart.
+ */
+const axisFor = (values: readonly number[]) => {
+	const lo = Math.min(...values);
+	const hi = Math.max(...values);
+	if (!Number.isFinite(lo) || !Number.isFinite(hi)) return DEFAULT_AXIS;
+	if (hi === lo) {
+		const pad = Math.max(1, Math.abs(hi) * 0.1);
+		return {min: lo - pad, max: hi + pad, ticks: [hi + pad, hi, lo - pad]};
+	}
+	const pad = (hi - lo) * 0.15;
+	const min = lo - pad;
+	const max = hi + pad;
+	const ticks = [0, 1, 2, 3].map((i) =>
+		Math.round(max - (i * (max - min)) / 3),
+	);
+	return {min, max, ticks};
+};
 
 const springEasing = Easing.spring({
 	damping: 14.5,
@@ -38,7 +69,26 @@ const springEasing = Easing.spring({
 	stiffness: 100,
 });
 
-const LineChartInner: React.FC<InteractiveTransformProps> = ({style}) => {
+const LineChartInner: React.FC<
+	InteractiveTransformProps & {
+		readonly series?: readonly LinePoint[];
+		readonly unit?: string;
+	}
+> = ({style, series, unit}) => {
+	// Named `series`, not `points`: the body already has a local `points`
+	// holding the screen coordinates it draws the path through.
+	// Two readings is the minimum a line can be drawn between, and the x
+	// spacing divides by (length - 1).
+	const usable = series && series.length > 1 ? series : null;
+	const data = usable ?? DEFAULT_POINTS;
+	const {min: MIN_VALUE, max: MAX_VALUE, ticks: Y_AXIS_VALUES} =
+		usable ? axisFor(usable.map((d) => d.value)) : DEFAULT_AXIS;
+	// The badge on the last reading used to be `{value}K`, hardcoded. With
+	// the default series that reads correctly -- 74 is 74K. With a caller's
+	// own numbers it does not: 3300 became "3300K", three point three
+	// million, a unit nobody asked for. So the default keeps its K and real
+	// data gets no unit unless the caller names one.
+	const unitSuffix = usable ? (unit ?? '') : (unit ?? 'K');
 	const frame = useCurrentFrame();
 	const latestValueProgress =
 		frame >= 70
@@ -236,7 +286,8 @@ const LineChartInner: React.FC<InteractiveTransformProps> = ({style}) => {
 								willChange: 'transform',
 							}}
 						>
-							{latestPoint.value}K
+							{latestPoint.value}
+							{unitSuffix}
 						</Interactive.Div>
 					</div>
 				</Interactive.Div>

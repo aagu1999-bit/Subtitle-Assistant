@@ -15,11 +15,25 @@ loadFont('normal', {
 	weights: ['800'],
 });
 
+/**
+ * What it counted to before anyone could say otherwise.
+ *
+ * `24813` was written into the component, so every counter this app has
+ * rendered reached the same number -- in videos where it reads as a figure
+ * the user is claiming. A look that shows a number must take it as content.
+ */
+const DEFAULT_TO = 24813;
+
 // brandColor is optional so Studio previews unchanged; at render time
 // _remotion_look_props supplies the project's own, resolved from tokens.py.
 const NumberCounterInner: React.FC<
-	InteractiveTransformProps & {readonly brandColor?: string}
-> = ({style, brandColor}) => {
+	InteractiveTransformProps & {
+		readonly brandColor?: string;
+		readonly to?: number;
+		readonly prefix?: string;
+		readonly suffix?: string;
+	}
+> = ({style, brandColor, to, prefix, suffix}) => {
 	const frame = useCurrentFrame();
 	const {durationInFrames} = useVideoConfig();
 
@@ -29,7 +43,8 @@ const NumberCounterInner: React.FC<
 		easing: Easing.out(Easing.exp),
 	});
 
-	const current = Math.round(progress * 24813);
+	const target = Number.isFinite(to as number) ? (to as number) : DEFAULT_TO;
+	const current = Math.round(progress * target);
 
 	return (
 		<Interactive.Div
@@ -51,7 +66,7 @@ const NumberCounterInner: React.FC<
 				...style,
 			}}
 		>
-			{current.toLocaleString('en-US')}
+			{(prefix ?? '') + current.toLocaleString('en-US') + (suffix ?? '')}
 		</Interactive.Div>
 	);
 };
