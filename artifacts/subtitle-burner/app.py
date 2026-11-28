@@ -1071,85 +1071,110 @@ def _timeline_referenced_job_ids() -> set:
     return refs
 
 
+def _cleanup_pass(now: float | None = None) -> None:
+    """One sweep: expired outputs, pruned job rows, orphaned uploads.
+
+    Split out of _cleanup_loop so it can be called, which is the whole
+    reason the NoneType comparison below survived: the only caller was a
+    `while True` with a sleep in it, so nothing ever ran a pass in a test
+    and the exception just killed the thread's current iteration, silently,
+    every time.
+    """
+    now = time.time() if now is None else now
+    output_cutoff = now - OUTPUT_TTL_SECONDS
+    upload_cutoff = now - UPLOAD_TTL_SECONDS
+    referenced = _timeline_referenced_job_ids()
+
+    # 0. Context hygiene: decay and drop stale learned taste.
+    try:
+        TASTE.prune()
+    except Exception:
+        pass
+
+    # 1. Remove expired output files.
+    for mp4 in list(OUTPUT_DIR.glob("*.mp4")):
+        try:
+            if mp4.stat().st_mtime < output_cutoff:
+                mp4.unlink()
+        except OSError:
+            pass
+
+    # 2. Prune completed/errored job entries past the output TTL.
+    stale_done = [
+        jid for jid, job in list(jobs.items())
+        if job.get("status") in ("done", "error")
+        # `or 0`, not a .get default: dict.get only falls back when the
+        # key is ABSENT, and a job row loaded from SQLite carries the key
+        # with a NULL value. The comparison then raised TypeError and took
+        # the whole cleanup pass down with it -- see created_at below.
+        and (job.get("completed_at") or 0) < output_cutoff
+        # Timeline editor jobs are re-editable drafts — keep them so the
+        # user can tweak and re-render even after the output MP4 expires.
+        and not job.get("is_timeline")
+    ]
+    for jid in stale_done:
+        jobs.pop(jid, None)
+        _db_delete_job(jid)
+
+    # 3. Prune abandoned jobs (user uploaded but never triggered render)
+    #    that are older than the upload TTL.
+    stale_pending = [
+        jid for jid, job in list(jobs.items())
+        if job.get("status") in _PENDING_STATUSES
+        # This one was actually throwing: "'<' not supported between
+        # instances of 'NoneType' and 'float'", every pass. Steps 3, 4 and
+        # everything after them never ran, so abandoned uploads and
+        # orphaned files were never pruned at all.
+        and (job.get("created_at") or 0) < upload_cutoff
+        # Keep sources a timeline still points at (footage + transcript).
+        and jid not in referenced
+    ]
+    for jid in stale_pending:
+        # Best-effort: delete any upload file that may still be on disk.
+        video_path = find_video_path(jid)
+        if video_path:
+            _safe_unlink(video_path)
+        # Also clean up any leftover .ass or _audio.aac for this job.
+        _safe_unlink(UPLOAD_DIR / f"{jid}.ass")
+        _safe_unlink(UPLOAD_DIR / f"{jid}_audio.aac")
+        jobs.pop(jid, None)
+        _db_delete_job(jid)
+
+    # 4. Remove orphaned upload files (no matching job entry — e.g. after
+    #    a server restart) that are older than the upload TTL.
+    # We extract the leading job_id prefix (32-char hex) from each filename
+    # so any file like {job}.mp4, {job}.ass, {job}_audio.aac,
+    # {job}_audiocache.aac, etc. is correctly tied to its parent job.
+    active_ids = set(jobs.keys()) | referenced
+    _job_id_re = re.compile(r"^([a-f0-9]{32})")
+    for f in list(UPLOAD_DIR.glob("*")):
+        if not f.is_file():
+            continue
+        try:
+            if f.stat().st_mtime < upload_cutoff:
+                stem = f.stem
+                if stem.startswith("prev_"):
+                    _safe_unlink(f)
+                    continue
+                m = _job_id_re.match(stem)
+                if m and m.group(1) in active_ids:
+                    # Belongs to an active job — keep it.
+                    continue
+                _safe_unlink(f)
+        except OSError:
+            pass
+
+
 def _cleanup_loop() -> None:
     """Background thread: delete old output MP4s and prune the jobs dict."""
     while True:
         time.sleep(_CLEANUP_INTERVAL)
-        now = time.time()
-        output_cutoff = now - OUTPUT_TTL_SECONDS
-        upload_cutoff = now - UPLOAD_TTL_SECONDS
-        referenced = _timeline_referenced_job_ids()
-
-        # 0. Context hygiene: decay and drop stale learned taste.
         try:
-            TASTE.prune()
+            _cleanup_pass()
         except Exception:
-            pass
-
-        # 1. Remove expired output files.
-        for mp4 in list(OUTPUT_DIR.glob("*.mp4")):
-            try:
-                if mp4.stat().st_mtime < output_cutoff:
-                    mp4.unlink()
-            except OSError:
-                pass
-
-        # 2. Prune completed/errored job entries past the output TTL.
-        stale_done = [
-            jid for jid, job in list(jobs.items())
-            if job.get("status") in ("done", "error")
-            and job.get("completed_at", 0) < output_cutoff
-            # Timeline editor jobs are re-editable drafts — keep them so the
-            # user can tweak and re-render even after the output MP4 expires.
-            and not job.get("is_timeline")
-        ]
-        for jid in stale_done:
-            jobs.pop(jid, None)
-            _db_delete_job(jid)
-
-        # 3. Prune abandoned jobs (user uploaded but never triggered render)
-        #    that are older than the upload TTL.
-        stale_pending = [
-            jid for jid, job in list(jobs.items())
-            if job.get("status") in _PENDING_STATUSES
-            and job.get("created_at", 0) < upload_cutoff
-            # Keep sources a timeline still points at (footage + transcript).
-            and jid not in referenced
-        ]
-        for jid in stale_pending:
-            # Best-effort: delete any upload file that may still be on disk.
-            video_path = find_video_path(jid)
-            if video_path:
-                _safe_unlink(video_path)
-            # Also clean up any leftover .ass or _audio.aac for this job.
-            _safe_unlink(UPLOAD_DIR / f"{jid}.ass")
-            _safe_unlink(UPLOAD_DIR / f"{jid}_audio.aac")
-            jobs.pop(jid, None)
-            _db_delete_job(jid)
-
-        # 4. Remove orphaned upload files (no matching job entry — e.g. after
-        #    a server restart) that are older than the upload TTL.
-        # We extract the leading job_id prefix (32-char hex) from each filename
-        # so any file like {job}.mp4, {job}.ass, {job}_audio.aac,
-        # {job}_audiocache.aac, etc. is correctly tied to its parent job.
-        active_ids = set(jobs.keys()) | referenced
-        _job_id_re = re.compile(r"^([a-f0-9]{32})")
-        for f in list(UPLOAD_DIR.glob("*")):
-            if not f.is_file():
-                continue
-            try:
-                if f.stat().st_mtime < upload_cutoff:
-                    stem = f.stem
-                    if stem.startswith("prev_"):
-                        _safe_unlink(f)
-                        continue
-                    m = _job_id_re.match(stem)
-                    if m and m.group(1) in active_ids:
-                        # Belongs to an active job — keep it.
-                        continue
-                    _safe_unlink(f)
-            except OSError:
-                pass
+            # One bad pass must not end the thread for the life of the
+            # process -- which is what used to happen.
+            ai_logger.exception("[cleanup] pass failed")
 
 
 # Start the cleanup thread once at import time.
