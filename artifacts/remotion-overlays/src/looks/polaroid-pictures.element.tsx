@@ -15,7 +15,13 @@ loadFont('normal', {
 	subsets: ['latin'],
 });
 
-const PolaroidPicturesInner: React.FC = () => {
+/** It shipped with three backdrops on remotion.media, fetched over the
+ *  network while rendering: the look failed outright where the host was
+ *  blocked, and drew Remotion's stock art where it was not. Photos now come
+ *  through our own staging; with none, each frame is an empty panel. */
+const PolaroidPicturesInner: React.FC<{
+	readonly photos?: readonly string[];
+}> = ({photos}) => {
 	const frame = useCurrentFrame();
 	const {durationInFrames} = useVideoConfig();
 
@@ -148,16 +154,26 @@ const PolaroidPicturesInner: React.FC = () => {
 						width: '100%',
 					}}
 				>
-					<Img
-						name="Photo 1"
-						alt=""
-						src="https://remotion.media/transition-bg-blue.jpg"
-						style={{
+					{photos?.[0] ? (
+						<Img
+							name="Photo 1"
+							alt=""
+							src={photos[0]}
+							style={{
 							height: '100%',
 							objectFit: 'cover',
 							width: '100%',
 						}}
-					/>
+						/>
+					) : (
+						<div
+							style={{
+								backgroundColor: 'var(--surface, #0F1220)',
+								height: '100%',
+								width: '100%',
+							}}
+						/>
+					)}
 					<div
 						style={{
 							alignItems: 'center',
@@ -299,16 +315,26 @@ const PolaroidPicturesInner: React.FC = () => {
 						width: '100%',
 					}}
 				>
-					<Img
-						name="Photo 2"
-						alt=""
-						src="https://remotion.media/transition-bg-pink.jpg"
-						style={{
+					{photos?.[1] ? (
+						<Img
+							name="Photo 2"
+							alt=""
+							src={photos[1]}
+							style={{
 							height: '100%',
 							objectFit: 'cover',
 							width: '100%',
 						}}
-					/>
+						/>
+					) : (
+						<div
+							style={{
+								backgroundColor: 'var(--surface, #0F1220)',
+								height: '100%',
+								width: '100%',
+							}}
+						/>
+					)}
 					<div
 						style={{
 							alignItems: 'center',
@@ -450,17 +476,27 @@ const PolaroidPicturesInner: React.FC = () => {
 						width: '100%',
 					}}
 				>
-					<Img
-						name="Photo 3"
-						alt=""
-						src="https://remotion.media/transition-bg-blue.jpg"
-						style={{
+					{photos?.[2] ? (
+						<Img
+							name="Photo 3"
+							alt=""
+							src={photos[2]}
+							style={{
 							filter: 'hue-rotate(-65deg)',
 							height: '100%',
 							objectFit: 'cover',
 							width: '100%',
 						}}
-					/>
+						/>
+					) : (
+						<div
+							style={{
+								backgroundColor: 'var(--surface, #0F1220)',
+								height: '100%',
+								width: '100%',
+							}}
+						/>
+					)}
 					<div
 						style={{
 							alignItems: 'center',

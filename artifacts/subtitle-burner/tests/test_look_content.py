@@ -151,14 +151,23 @@ def test_no_look_renders_a_statistic_it_was_not_given():
     """ProfileCard drew the literals "124k views" and "8.2k likes" as if they
     were this person's real figures, in a video they publish. A number on
     screen has to come from a prop or not be there."""
+    # Two shapes, because the first version only caught the quoted one and
+    # `<Interactive.Span name="Like count">2.4K</Interactive.Span>` sailed
+    # past it for a whole pass -- a like count drawn on the user's own video.
     metric = re.compile(r'"[\d.]+[kKmM]"')
+    jsx_metric = re.compile(r'(?:>|^)\s*([\d][\d,.]*\s*[KkMmBb]\b|[\d][\d,.]{3,})\s*(?:<|$)')
     bad = []
     for f in sorted(LOOKS.rglob("*.tsx")):
+        if "vendor" in f.parts:
+            continue
         for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
-            if line.lstrip().startswith("//"):
+            stripped = line.lstrip()
+            if stripped.startswith("//") or stripped.startswith("*"):
                 continue
             for hit in metric.findall(line):
                 bad.append(f"{f.relative_to(LOOKS)}:{n}: {hit}")
+            for m in jsx_metric.finditer(line):
+                bad.append(f"{f.relative_to(LOOKS)}:{n}: {m.group(1).strip()} (drawn text)")
     assert not bad, "invented statistics rendered as if real:\n" + "\n".join(bad)
 
 

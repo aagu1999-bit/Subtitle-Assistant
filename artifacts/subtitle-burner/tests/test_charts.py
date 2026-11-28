@@ -42,18 +42,22 @@ def recs(app_mod):
 
 
 def code(path: Path) -> str:
-    """Source with comments stripped.
+    """Source with every comment removed.
 
-    Three times this session an assertion that a string was gone matched the
-    comment explaining why it went.
+    Four times this session an assertion that a string was gone was satisfied
+    by the comment explaining why it went -- including a {/* ... */} JSX block
+    whose middle lines start with ordinary prose, which a line-by-line
+    stripper sails straight past. So: block comments first, then line ones.
     """
-    out = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        s = line.strip()
-        if s.startswith("//") or s.startswith("*") or s.startswith("/*"):
+    src = path.read_text(encoding="utf-8")
+    src = re.sub(r"\{\s*/\*.*?\*/\s*\}", "", src, flags=re.S)   # {/* jsx */}
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)             # /* block */
+    keep = []
+    for line in src.splitlines():
+        if line.strip().startswith("//"):
             continue
-        out.append(line.split("//")[0] if "://" not in line else line)
-    return "\n".join(out)
+        keep.append(line)
+    return "\n".join(keep)
 
 
 def content_of(app_mod, props):

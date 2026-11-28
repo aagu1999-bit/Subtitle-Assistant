@@ -15,7 +15,17 @@ loadFont('normal', {
 	weights: ['500', '700'],
 });
 
-const NameLowerThirdInner: React.FC<InteractiveTransformProps> = ({style}) => {
+/** A real person's name belongs here, so there is no sensible default but
+ *  the demo one it already had. */
+const DEFAULT_NAME = 'Alex Morgan';
+const DEFAULT_TITLE = 'Creative Developer';
+
+const NameLowerThirdInner: React.FC<
+	InteractiveTransformProps & {
+		readonly personName?: string;
+		readonly title?: string;
+	}
+> = ({style, personName, title}) => {
 	const frame = useCurrentFrame();
 	const {durationInFrames} = useVideoConfig();
 
@@ -66,7 +76,7 @@ const NameLowerThirdInner: React.FC<InteractiveTransformProps> = ({style}) => {
 					whiteSpace: 'nowrap',
 				}}
 			>
-				Alex Morgan
+				{personName || DEFAULT_NAME}
 			</Interactive.Div>
 			<Interactive.Div
 				cropRight={interpolate(
@@ -100,7 +110,7 @@ const NameLowerThirdInner: React.FC<InteractiveTransformProps> = ({style}) => {
 					whiteSpace: 'nowrap',
 				}}
 			>
-				Creative Developer
+				{title || DEFAULT_TITLE}
 			</Interactive.Div>
 		</Interactive.Div>
 	);

@@ -22,11 +22,19 @@ const YouTubeSubscribeNudgeInner: React.FC<
 		readonly clickSrc?: string;
 		readonly dingSrc?: string;
 		readonly avatarSrc?: string;
+		readonly channelName?: string;
+		readonly channelHandle?: string;
 	}
 > = ({
 	clickSrc = mouseClick,
 	dingSrc = ding,
-	avatarSrc = 'https://remotion.media/elements/social-endcard-remotion-logo.png',
+	// No remote default. It used to be Remotion's own logo on remotion.media,
+	// which is a network fetch at render time -- it fails where the host is
+	// unreachable, and where it is not, it puts someone else's mark in the
+	// user's video. Absent, the avatar draws as a plain disc.
+	avatarSrc,
+	channelName,
+	channelHandle,
 	style,
 }) => {
 	const frame = useCurrentFrame();
@@ -127,24 +135,39 @@ const YouTubeSubscribeNudgeInner: React.FC<
 						width: 760,
 					}}
 				>
-					<CanvasImage
-						fit="cover"
-						height={88}
-						name="Avatar"
-						src={avatarSrc}
-						style={{
-							backgroundColor: '#ffffff',
-							border: '1px solid rgba(255, 255, 255, 0.12)',
-							borderRadius: 999,
-							boxSizing: 'border-box',
-							display: 'block',
-							flex: '0 0 auto',
-							height: 88,
-							marginRight: 18,
-							width: 88,
-						}}
-						width={88}
-					/>
+					{avatarSrc ? (
+						<CanvasImage
+							fit="cover"
+							height={88}
+							name="Avatar"
+							src={avatarSrc}
+							style={{
+								backgroundColor: '#ffffff',
+								border: '1px solid rgba(255, 255, 255, 0.12)',
+								borderRadius: 999,
+								boxSizing: 'border-box',
+								display: 'block',
+								flex: '0 0 auto',
+								height: 88,
+								marginRight: 18,
+								width: 88,
+							}}
+							width={88}
+						/>
+					) : (
+						<div
+							style={{
+								backgroundColor: '#ffffff',
+								border: '1px solid rgba(255, 255, 255, 0.12)',
+								borderRadius: 999,
+								boxSizing: 'border-box',
+								flex: '0 0 auto',
+								height: 88,
+								marginRight: 18,
+								width: 88,
+							}}
+						/>
+					)}
 
 					<div
 						style={{
@@ -166,7 +189,7 @@ const YouTubeSubscribeNudgeInner: React.FC<
 								whiteSpace: 'nowrap',
 							}}
 						>
-							Remotion
+							{channelName || 'Your channel'}
 						</Interactive.Div>
 						<Interactive.Div
 							name="Channel handle"
@@ -182,7 +205,7 @@ const YouTubeSubscribeNudgeInner: React.FC<
 								whiteSpace: 'nowrap',
 							}}
 						>
-							@remotion
+							{channelHandle || ''}
 						</Interactive.Div>
 					</div>
 

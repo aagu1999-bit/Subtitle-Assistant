@@ -20551,13 +20551,33 @@ _ORBIT_WORDS = ("orbit", "rotat", "carousel", "turntable", "trade places",
 REMOTION_RECIPES = (
     {"id": "YoutubeSubscribeNudge",
      "words": ("subscribe nudge", "subscribe button", "hit subscribe", "hit the bell", "subscribe"),
-     "dur": 4.0, "place": "full"},
+     "dur": 4.0, "place": "full",
+     # It said "Remotion" / "@remotion" and wore Remotion's logo.
+     "fields": {
+         "channelName":   {"type": "text", "max": 30},
+         "channelHandle": {"type": "text", "max": 30},
+         "avatarSrc":     {"type": "picture"},
+     }},
     {"id": "YoutubeCommentHighlight",
      "words": ("comment highlight", "youtube comment", "pinned comment"),
-     "dur": 6.0, "place": "full"},
+     "dur": 6.0, "place": "full",
+     # The avatar was a hardcoded images.unsplash.com photograph: a real
+     # stranger's face fetched at render time and shown as the commenter.
+     "fields": {
+         "comment":   {"type": "text", "max": 220},
+         "author":    {"type": "text", "max": 30},
+         "avatarUrl": {"type": "picture"},
+         # The like count was the literal 2.4K.
+         "likes":     {"type": "text", "max": 8},
+     }},
     {"id": "NameLowerThird",
      "words": ("lower third", "name plate", "lower-third"),
-     "dur": 3.0, "place": "full"},
+     "dur": 3.0, "place": "full",
+     # It introduced "Alex Morgan, Creative Developer" to every audience.
+     "fields": {
+         "personName": {"type": "text", "max": 40},
+         "title":      {"type": "text", "max": 48},
+     }},
     {"id": "NumberCounter",
      "words": ("number counter", "counting number", "counter"),
      "dur": 3.0, "place": "full",
@@ -20611,10 +20631,21 @@ REMOTION_RECIPES = (
      "dur": 7.0, "place": "full"},
     {"id": "PolaroidPictures",
      "words": ("polaroid",),
-     "dur": 5.0, "place": "full"},
+     "dur": 5.0, "place": "full",
+     # Three frames. They held remotion.media's stock backdrops, fetched at
+     # render time -- the one look in the catalogue that could not render at
+     # all where egress is restricted.
+     "fields": {
+         "photos": {"type": "pictures", "max_items": 3},
+     }},
     {"id": "OnScreenMessages",
      "words": ("on-screen message", "on-screen messages", "imessage overlay", "text message overlay"),
-     "dur": 5.4, "place": "full"},
+     "dur": 5.4, "place": "full",
+     # Three bubbles, alternating sides. The layout is built around exactly
+     # three, so this replaces their words, not their number.
+     "fields": {
+         "messages": {"type": "lines", "max_lines": 3, "max": 70},
+     }},
     {"id": "SplitText",
      "words": ("split text", "split title", "kinetic title", "hook title"),
      "dur": 3.0, "place": "full", "props": "text"},
@@ -21243,6 +21274,19 @@ def _look_content(rec: dict, content) -> dict:
             val = scalar(spec, raw)
             if val is not _MISSING:
                 out[key] = val
+        elif kind == "lines":
+            # A list of plain strings. `rows` would work with a one-column
+            # table, but the model writes ["a", "b"] for a conversation and
+            # [{"text": "a"}] is a shape nobody reaches for.
+            vals = []
+            for item in (raw if isinstance(raw, list) else [])[: int(spec.get("max_lines", 6))]:
+                if isinstance(item, (dict, list)):
+                    continue
+                v = " ".join(str(item).split())[: int(spec.get("max", 80))]
+                if v:
+                    vals.append(v)
+            if vals:
+                out[key] = vals
         elif kind == "rows":
             cols = spec.get("cols") or {}
             rows = []
@@ -21266,6 +21310,16 @@ def _look_content(rec: dict, content) -> dict:
             q = " ".join(str(raw).split())[:80]
             if q:
                 pictures.append((key, q))
+        elif kind == "pictures":
+            # Several, for a look built around a set -- the polaroids. Staged
+            # in the same batch as the singles so it is still one call.
+            for i, item in enumerate(
+                    (raw if isinstance(raw, list) else [])[: int(spec.get("max_items", 3))]):
+                if isinstance(item, (dict, list)):
+                    continue
+                q = " ".join(str(item).split())[:80]
+                if q:
+                    pictures.append((f"{key}[{i}]", q))
     if pictures:
         # Through the same staging the ring uses: an asset id we already hold,
         # or a subject we go and fetch. `generate` is off -- a picture nobody
@@ -21275,9 +21329,15 @@ def _look_content(rec: dict, content) -> dict:
             items, _misses = _remotion_stage_photos(
                 [q for _, q in pictures], want=len(pictures), floor=1,
                 generate=False)
+            lists: dict[str, list[str]] = {}
             for (key, _q), item in zip(pictures, items):
-                if item.get("src"):
+                if not item.get("src"):
+                    continue
+                if key.endswith("]") and "[" in key:
+                    lists.setdefault(key[: key.index("[")], []).append(item["src"])
+                else:
                     out[key] = item["src"]
+            out.update(lists)
         except Exception as e:
             ai_logger.info(f"[look] picture fields skipped: {e}")
     return out
@@ -26639,10 +26699,14 @@ def _look_still_frames(rec: dict) -> list[int]:
     """Frames to try, best first.
 
     Every composition is 30fps and takes its length from a `duration` prop
-    (Root.tsx: durationInFrames = duration * 30). 78% through is after the
-    slowest entrance and before any exit: the bar chart staggers its bars by
-    24 frames each, so at 60% its third bar was still a stub, and the fade
-    out is 0.3s (tokens.TIMING) which is the last 9 frames of a 4s look.
+    (Root.tsx: durationInFrames = duration * 30).
+
+    No single fraction works, which is why the caller tries several and keeps
+    the best. Measured: the bar chart staggers its bars 24 frames apart, so
+    at 0.6 its third bar is still a stub and a later frame is wanted; the
+    lower third starts its exit wipe at durationInFrames - 28, which for a 3s
+    look is 0.69, so at 0.78 its title rendered as "Founder, Lag". One look
+    wants later, the other earlier.
 
     More than one, because the WebGL looks do not always paint. Lightning
     measured fully transparent at frames 20, 40 and 100 and fully opaque at 5,
@@ -26652,7 +26716,7 @@ def _look_still_frames(rec: dict) -> list[int]:
     dur = float(rec.get("dur") or 4.0)
     last = max(2, int(dur * 30) - 1)
     seen, out = set(), []
-    for frac in (0.78, 0.6, 0.9, 0.45, 0.3):
+    for frac in (0.62, 0.75, 0.5, 0.85, 0.35):
         f = max(1, min(last, int(dur * 30 * frac)))
         if f not in seen:
             seen.add(f)
@@ -26660,16 +26724,25 @@ def _look_still_frames(rec: dict) -> list[int]:
     return out
 
 
-def _still_has_ink(im) -> bool:
-    """True if the still actually drew something.
+# How many candidate frames a poster is allowed to cost. Each is ~4s.
+POSTER_FRAME_TRIES = 3
 
-    An overlay is mostly transparent by design, so "has ink" is about the alpha
-    channel having any opaque pixel at all -- not about how much.
+
+def _still_ink(im) -> int:
+    """How many pixels the look actually drew.
+
+    An overlay is mostly transparent by design, so this is a count of opaque
+    pixels, used to compare candidate frames of the same composition -- never
+    across looks, where it would only say which look is bigger.
     """
     if im.mode != "RGBA":
-        return True
-    alpha = im.getchannel("A")
-    return (alpha.getextrema() or (0, 0))[1] > 8
+        return im.size[0] * im.size[1]
+    return sum(n for n, v in im.getchannel("A").getcolors(256) or [] if v > 8)
+
+
+def _still_has_ink(im) -> bool:
+    """True if the still drew anything at all."""
+    return _still_ink(im) > 0
 
 
 def _warm_look_poster(rec: dict, *, force: bool = False) -> str:
@@ -26687,15 +26760,19 @@ def _warm_look_poster(rec: dict, *, force: bool = False) -> str:
         props = _remotion_look_props(rec, "", None, None)
         props["duration"] = float(rec.get("dur") or 4.0)
         full = CACHE_DIR / f"poster_full_{rec['id']}.png"
-        im = None
-        for frame in _look_still_frames(rec):
+        # The inkiest of the first few candidates, not the first that draws
+        # anything. "Anything" picked a bar chart whose last bar had not
+        # grown and a lower third already half wiped away; the frame where
+        # most of the look is on screen is the one worth showing.
+        im, best = None, -1
+        for frame in _look_still_frames(rec)[:POSTER_FRAME_TRIES]:
             _render_remotion_still(rec["id"], props, full, frame=frame)
             cand = Image.open(full)
             cand.load()
-            if _still_has_ink(cand):
-                im = cand
-                break
-        if im is None:
+            ink = _still_ink(cand)
+            if ink > best:
+                im, best = cand, ink
+        if im is None or best <= 0:
             return "failed: rendered nothing at any frame"
         # Kept RGBA on purpose. These are overlays -- SplitText is 0.6% opaque
         # -- and the picker's thumb already has its own backdrop behind the

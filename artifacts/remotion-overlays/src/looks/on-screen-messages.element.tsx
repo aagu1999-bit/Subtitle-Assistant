@@ -13,8 +13,20 @@ loadFont('normal', {
 	weights: ['400'],
 });
 
-const OnScreenMessagesInner: React.FC<InteractiveTransformProps> = ({
+/** The exchange it played when nobody could say otherwise. Three bubbles,
+ *  alternating sides -- the component's layout is built around exactly
+ *  three, so `messages` replaces their text rather than their number. */
+const DEFAULT_MESSAGES = [
+	'I just saw you at the station.',
+	'I\u2019m still in Berlin.',
+	'Then who waved back?',
+] as const;
+
+const OnScreenMessagesInner: React.FC<
+	InteractiveTransformProps & {readonly messages?: readonly string[]}
+> = ({
 	style,
+	messages,
 }) => {
 	const frame = useCurrentFrame();
 
@@ -91,7 +103,7 @@ const OnScreenMessagesInner: React.FC<InteractiveTransformProps> = ({
 						wordWrap: 'break-word',
 					}}
 				>
-					I just saw you at the station.
+					{messages?.[0] || DEFAULT_MESSAGES[0]}
 				</Interactive.Div>
 				<Interactive.Div
 					className="on-screen-message-from-me"
@@ -124,7 +136,7 @@ const OnScreenMessagesInner: React.FC<InteractiveTransformProps> = ({
 						wordWrap: 'break-word',
 					}}
 				>
-					I’m still in Berlin.
+					{messages?.[1] || DEFAULT_MESSAGES[1]}
 				</Interactive.Div>
 				<Interactive.Div
 					className="on-screen-message-from-them"
@@ -157,7 +169,7 @@ const OnScreenMessagesInner: React.FC<InteractiveTransformProps> = ({
 						wordWrap: 'break-word',
 					}}
 				>
-					Then who waved back?
+					{messages?.[2] || DEFAULT_MESSAGES[2]}
 				</Interactive.Div>
 			</Interactive.Div>
 		</>

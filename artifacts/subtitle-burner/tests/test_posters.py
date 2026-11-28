@@ -98,8 +98,8 @@ def test_frame_candidates_are_several_and_inside_the_composition():
     assert all(1 <= f < int(REC["dur"] * 30) for f in frames)
 
 
-def test_a_blank_first_frame_is_retried(posters, monkeypatch):
-    """Lightning measured 0% opaque at frame 72 and 100% at 60. Retry or lose it."""
+def test_a_blank_first_frame_is_not_what_gets_saved(posters, monkeypatch):
+    """Lightning measured 0% opaque at frame 72 and 100% at 60."""
     seen = []
 
     def fake_render(comp, props, out, *, frame=0, **k):
@@ -110,7 +110,32 @@ def test_a_blank_first_frame_is_retried(posters, monkeypatch):
     monkeypatch.setattr(app, "_render_remotion_still", fake_render)
     monkeypatch.setattr(app, "_remotion_look_props", lambda *a, **k: {})
     assert app._warm_look_poster(REC) == "ok"
-    assert len(seen) == 2, f"expected one retry after the blank frame, got {seen}"
+    assert len(seen) > 1, f"the blank frame was the only one tried: {seen}"
+    saved = Image.open(app._look_still_path("remotion", REC))
+    assert app._still_has_ink(saved), "the blank frame was saved anyway"
+
+
+def test_the_frame_with_most_of_the_look_on_screen_wins(posters, monkeypatch):
+    """Not the first frame that draws anything. The bar chart staggers its
+    bars 24 frames apart and the lower third starts wiping away at 0.69 of
+    its length, so first-with-ink picked a half-grown chart and a half-wiped
+    title."""
+    order = app._look_still_frames(REC)[:app.POSTER_FRAME_TRIES]
+    inkiest = order[-1]
+
+    def fake_render(comp, props, out, *, frame=0, **k):
+        im = Image.new("RGBA", (32, 56), (0, 0, 0, 0))
+        rows = 40 if frame == inkiest else 4
+        im.paste((255, 255, 255, 255), (0, 0, 32, rows))
+        im.save(out, "PNG")
+
+    monkeypatch.setattr(app, "_render_remotion_still", fake_render)
+    monkeypatch.setattr(app, "_remotion_look_props", lambda *a, **k: {})
+    assert app._warm_look_poster(REC) == "ok"
+    saved = Image.open(app._look_still_path("remotion", REC)).convert("RGBA")
+    filled = app._still_ink(saved) / (saved.size[0] * saved.size[1])
+    assert filled > 0.5, (
+        f"kept a sparse frame ({filled:.0%} drawn) over the fullest one")
 
 
 def test_all_frames_blank_is_reported_not_shipped(posters, monkeypatch):

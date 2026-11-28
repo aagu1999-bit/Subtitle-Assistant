@@ -15,8 +15,23 @@ loadFont('normal', {
 	weights: ['500', '600', '700'],
 });
 
-const YouTubeCommentHighlightInner: React.FC<InteractiveTransformProps> = ({
+const DEFAULT_COMMENT =
+	'This breakdown made the whole process click. Would love to see how you plan the animation timing in a future video!';
+const DEFAULT_AUTHOR = '@alexrenders';
+
+const YouTubeCommentHighlightInner: React.FC<
+	InteractiveTransformProps & {
+		readonly comment?: string;
+		readonly author?: string;
+		readonly avatarUrl?: string;
+		readonly likes?: string;
+	}
+> = ({
 	style,
+	comment,
+	author,
+	avatarUrl,
+	likes,
 }) => {
 	const frame = useCurrentFrame();
 	const {durationInFrames: sequenceDurationInFrames} = useVideoConfig();
@@ -101,24 +116,45 @@ const YouTubeCommentHighlightInner: React.FC<InteractiveTransformProps> = ({
 					}}
 				>
 					<>
-						<CanvasImage
-							fit="cover"
-							height={88}
-							name="Author avatar"
-							src="https://images.unsplash.com/photo-1500648767791-00dcc994a43e?fit=crop&w=176&h=176&q=80&fm=jpg"
-							style={{
-								backgroundColor: '#2a2b31',
-								border: '1px solid rgba(255, 255, 255, 0.12)',
-								borderRadius: 999,
-								boxSizing: 'border-box',
-								display: 'block',
-								gridColumn: 1,
-								gridRow: 1,
-								height: 88,
-								width: 88,
-							}}
-							width={88}
-						/>
+						{/* The src was a hardcoded images.unsplash.com photograph --
+						    a real stranger's face, fetched over the network at render
+						    time and composited into the user's video as if it were
+						    the commenter. Where the host is unreachable the whole
+						    look fails to render instead. A supplied avatar now comes
+						    through our own staging; absent, this is a plain disc. */}
+						{avatarUrl ? (
+							<CanvasImage
+								fit="cover"
+								height={88}
+								name="Author avatar"
+								src={avatarUrl}
+								style={{
+									backgroundColor: '#2a2b31',
+									border: '1px solid rgba(255, 255, 255, 0.12)',
+									borderRadius: 999,
+									boxSizing: 'border-box',
+									display: 'block',
+									gridColumn: 1,
+									gridRow: 1,
+									height: 88,
+									width: 88,
+								}}
+								width={88}
+							/>
+						) : (
+							<div
+								style={{
+									backgroundColor: '#2a2b31',
+									border: '1px solid rgba(255, 255, 255, 0.12)',
+									borderRadius: 999,
+									boxSizing: 'border-box',
+									gridColumn: 1,
+									gridRow: 1,
+									height: 88,
+									width: 88,
+								}}
+							/>
+						)}
 
 						<div
 							style={{
@@ -144,7 +180,7 @@ const YouTubeCommentHighlightInner: React.FC<InteractiveTransformProps> = ({
 										lineHeight: 1.1,
 									}}
 								>
-									@alexrenders
+									{author || DEFAULT_AUTHOR}
 								</Interactive.Span>
 							</div>
 
@@ -161,8 +197,7 @@ const YouTubeCommentHighlightInner: React.FC<InteractiveTransformProps> = ({
 									overflowWrap: 'anywhere',
 								}}
 							>
-								This breakdown made the whole process click. Would love to see
-								how you plan the animation timing in a future video!
+								{comment || DEFAULT_COMMENT}
 							</Interactive.Div>
 
 							<div
@@ -199,7 +234,12 @@ const YouTubeCommentHighlightInner: React.FC<InteractiveTransformProps> = ({
 											strokeWidth="1.8"
 										/>
 									</svg>
-									<Interactive.Span name="Like count">2.4K</Interactive.Span>
+									{/* Was the literal 2.4K. A like count is a statistic about
+									    the user's own video; unsupplied, the thumb shows with no
+									    number rather than a number nobody gave us. */}
+									{likes ? (
+										<Interactive.Span name="Like count">{likes}</Interactive.Span>
+									) : null}
 								</div>
 
 								<svg

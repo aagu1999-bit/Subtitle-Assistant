@@ -4,7 +4,9 @@ import React from "react";
 import { useVideoConfig } from "remotion";
 import { LookFrame } from "./LookFrame";
 
-export const PolaroidPicturesLook: React.FC<Partial<Tokens>> = (tokens) => {
+export const PolaroidPicturesLook: React.FC<
+  Partial<Tokens> & { photos?: readonly string[] }
+> = ({ photos, ...tokens }) => {
   const { durationInFrames } = useVideoConfig();
   return (
     <LookFrame tokens={tokens} scale={0.7}>
@@ -12,6 +14,7 @@ export const PolaroidPicturesLook: React.FC<Partial<Tokens>> = (tokens) => {
         durationInFrames={durationInFrames}
         name="Polaroid Pictures"
         from={0}
+        photos={photos}
         style={{ width: 1480, height: 640, position: "relative" }}
       />
     </LookFrame>
