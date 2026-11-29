@@ -1,0 +1,247 @@
+"""remocn's caption family, driven by the words that were actually spoken.
+
+Thirty-one caption styles from remocn, every one of them paging a timed
+transcript. The app already has that transcript -- it is the same list
+`build_ass` is handed -- so the only genuinely new thing is the bridge
+between the two shapes, and the cost of rendering.
+
+The cost is why this is opt-in rather than the default. The app's captions
+are ASS burned by ffmpeg and effectively free; these are React rendered per
+frame in a browser. Measured here: a 4.58s track took 58s, which is 0.42s a
+frame, and `static/timeline.js` gives up at ten minutes. So there is a
+ceiling, and it is enforced with a reason a person can act on rather than
+by letting the render run until the browser stops waiting.
+
+Three details in the bridge are load-bearing and each has a test:
+
+  * a LEADING SPACE on every token after the first. remocn's caption-core
+    finds word boundaries with /^\\s/, so without it a page renders as one
+    run-on word -- which looks like a styling bug, not a data one.
+  * timings rebased on the clip start, because the composition's frame 0 is
+    the start of the clip and not of the video. Getting this wrong shows
+    the wrong words rather than crashing.
+  * timestampMs inside its own [startMs, endMs], because Remotion picks the
+    active token with it.
+"""
+import importlib
+import sys
+from pathlib import Path
+
+import pytest
+
+BURNER = Path(__file__).resolve().parent.parent
+REMOTION = BURNER.parent / "remotion-overlays"
+sys.path.insert(0, str(BURNER))
+app = importlib.import_module("app")
+
+
+def words(*pairs):
+    return [{"word": w, "start": a, "end": b} for w, a, b in pairs]
+
+
+SAMPLE = words(("I", 0.0, 0.3), ("built", 0.3, 0.8), ("this", 0.9, 1.2),
+               ("here", 1.3, 1.7))
+
+
+# ---- the bridge -------------------------------------------------------------
+
+def test_every_token_after_the_first_carries_a_leading_space():
+    """caption-core splits words on /^\\s/. Without it the page is one word."""
+    caps = app._captions_from_words(SAMPLE)
+    assert caps[0]["text"] == "I", "the first token must not be indented"
+    assert [c["text"] for c in caps[1:]] == [" built", " this", " here"]
+
+
+def test_a_timestamp_sits_inside_its_own_span():
+    for c in app._captions_from_words(SAMPLE):
+        assert c["startMs"] <= c["timestampMs"] <= c["endMs"], c
+
+
+def test_timings_are_rebased_on_the_clip_start():
+    """Frame 0 of the composition is the start of the clip, not the video."""
+    caps = app._captions_from_words(SAMPLE, start_s=0.9, end_s=2.0)
+    assert [c["text"] for c in caps] == ["this", " here"]
+    assert caps[0]["startMs"] == 0, "the clip's first word did not land at 0"
+    assert caps[1]["startMs"] == 400
+
+
+def test_words_outside_the_clip_are_left_out():
+    caps = app._captions_from_words(SAMPLE, start_s=1.25, end_s=2.0)
+    assert [c["text"].strip() for c in caps] == ["here"]
+
+
+def test_a_word_with_no_timing_is_not_a_caption():
+    bad = SAMPLE + [{"word": "ghost", "start": None, "end": 3.0},
+                    {"word": "also", "start": "x", "end": 3.0}]
+    assert len(app._captions_from_words(bad)) == len(SAMPLE)
+
+
+def test_blank_words_are_dropped():
+    assert len(app._captions_from_words(SAMPLE + words(("   ", 2.0, 2.1)))) == 4
+
+
+def test_an_out_of_order_transcript_is_sorted():
+    """caption-core binary-searches page starts; out of order it shows
+    nothing rather than raising, which is the worst kind of failure."""
+    caps = app._captions_from_words(words(("c", 2.0, 2.3), ("a", 0.0, 0.4),
+                                          ("b", 1.0, 1.4)))
+    assert [c["text"] for c in caps] == ["a", " b", " c"]
+    assert [c["startMs"] for c in caps] == sorted(c["startMs"] for c in caps)
+
+
+@pytest.mark.parametrize("junk", [[], None, ["x", 5], [{"nope": 1}]])
+def test_junk_produces_an_empty_track_not_a_crash(junk):
+    assert app._captions_from_words(junk) == []
+
+
+def test_a_runaway_transcript_is_capped():
+    many = words(*[(f"w{i}", i * 0.3, i * 0.3 + 0.25) for i in range(6000)])
+    assert len(app._captions_from_words(many)) == app.CAPTION_WORD_CAP
+
+
+# ---- the registry -----------------------------------------------------------
+
+def test_every_style_in_the_registry_exists_in_the_manifest():
+    """A style the picker offers and the bundle cannot resolve renders as
+    plain subtitles -- silently the wrong look."""
+    manifest = (REMOTION / "src" / "looks" / "caption-styles.ts").read_text(encoding="utf-8")
+    missing = [s["id"] for s in app.CAPTION_TRACK_STYLES
+               if f'"{s["id"]}":' not in manifest]
+    assert not missing, f"offered but not in the manifest: {missing}"
+
+
+def test_every_manifest_style_is_offered():
+    """The other direction: a vendored style nobody can pick is dead code."""
+    manifest = (REMOTION / "src" / "looks" / "caption-styles.ts").read_text(encoding="utf-8")
+    import re
+    ids = set(re.findall(r'^\s*"([a-z-]+)":\s*Caption', manifest, re.M))
+    assert ids - set(app.CAPTION_TRACK_IDS) == set(), "vendored but unreachable"
+    assert len(app.CAPTION_TRACK_IDS) == 31
+
+
+def test_an_unknown_style_is_refused_rather_than_guessed(monkeypatch):
+    monkeypatch.setattr(app, "_render_remotion_webm", lambda *a, **k: None)
+    with pytest.raises(ValueError, match="unknown caption style"):
+        app._make_caption_track("no-such-style", SAMPLE)
+
+
+# ---- the ceiling ------------------------------------------------------------
+
+def test_a_long_clip_is_refused_with_a_reason_a_person_can_act_on(monkeypatch):
+    monkeypatch.setattr(app, "_remotion_status", lambda: {"ok": True, "missing": []})
+    st = app._caption_track_status(app.CAPTION_TRACK_MAX_SECONDS + 30)
+    assert st["ok"] is False
+    low = st["reason"].lower()
+    assert "seconds" in low and "captions" in low
+    for jargon in ("unavailable", "composition", "remotion", "webm", "render failed"):
+        assert jargon not in low, f"the reason says {jargon!r}"
+
+
+def test_a_short_clip_is_allowed_and_carries_an_estimate(monkeypatch):
+    monkeypatch.setattr(app, "_remotion_status", lambda: {"ok": True, "missing": []})
+    st = app._caption_track_status(20)
+    assert st["ok"] is True and st["estimate_seconds"] > 0
+    assert len(st["styles"]) == 31
+
+
+def test_the_ceiling_leaves_the_client_real_headroom():
+    """static/timeline.js gives up at ten minutes. The first ceiling tried
+    was 40s, which estimates at exactly 600s -- a render the browser
+    abandons at the last moment, after eight minutes of waiting. Landing on
+    the limit is not inside it."""
+    worst = app._caption_track_estimate(app.CAPTION_TRACK_MAX_SECONDS)
+    limit = app.CAPTION_TRACK_CLIENT_LIMIT_SECONDS
+    assert worst <= limit * 0.8, (
+        f"a longest-allowed clip estimates {worst}s against a {limit}s limit")
+
+
+def test_the_client_limit_matches_what_the_browser_actually_does():
+    """The constant is only useful if it tracks the real one."""
+    js = (BURNER / "static" / "timeline.js").read_text(encoding="utf-8")
+    assert "10 * 60 * 1000" in js, (
+        "awaitCoEditorResult no longer gives up at ten minutes; "
+        "CAPTION_TRACK_CLIENT_LIMIT_SECONDS is now wrong")
+    assert app.CAPTION_TRACK_CLIENT_LIMIT_SECONDS == 600
+
+
+def test_the_render_refuses_a_clip_over_the_ceiling(monkeypatch):
+    monkeypatch.setattr(app, "_remotion_status", lambda: {"ok": True, "missing": []})
+    called = []
+    monkeypatch.setattr(app, "_render_remotion_webm",
+                        lambda *a, **k: called.append(a))
+    long_words = words(*[(f"w{i}", i, i + 0.8)
+                         for i in range(int(app.CAPTION_TRACK_MAX_SECONDS) + 20)])
+    with pytest.raises(ValueError):
+        app._make_caption_track("karaoke", long_words)
+    assert not called, "it started rendering a clip it should have refused"
+
+
+def test_a_clip_with_no_words_is_refused(monkeypatch):
+    monkeypatch.setattr(app, "_render_remotion_webm",
+                        lambda *a, **k: pytest.fail("rendered an empty track"))
+    with pytest.raises(ValueError, match="no words"):
+        app._make_caption_track("karaoke", [])
+
+
+# ---- the capability endpoint ------------------------------------------------
+
+def test_the_endpoint_answers_before_anyone_starts_a_render(monkeypatch):
+    monkeypatch.setattr(app, "_remotion_status", lambda: {"ok": True, "missing": []})
+    c = app.app.test_client()
+    ok = c.get("/can/caption-track?seconds=20").get_json()
+    assert ok["ok"] is True and len(ok["styles"]) == 31
+    no = c.get("/can/caption-track?seconds=600").get_json()
+    assert no["ok"] is False and no["reason"]
+
+
+def test_the_endpoint_says_what_is_missing_rather_than_unavailable(monkeypatch):
+    monkeypatch.setattr(app, "_remotion_status",
+                        lambda: {"ok": False, "missing": ["the Chrome headless shell"]})
+    d = app.app.test_client().get("/can/caption-track").get_json()
+    assert d["ok"] is False
+    assert "Chrome headless shell" in " ".join(d["detail"])
+
+
+def test_a_nonsense_length_does_not_500(monkeypatch):
+    monkeypatch.setattr(app, "_remotion_status", lambda: {"ok": True, "missing": []})
+    r = app.app.test_client().get("/can/caption-track?seconds=banana")
+    assert r.status_code == 200
+
+
+# ---- provenance -------------------------------------------------------------
+
+def test_a_recorded_remocn_link_names_a_component_that_exists():
+    """Only deliberate matches are recorded. A fuzzy search pairs
+    'Lightning' with 'UI Dropdown Menu Item', which is why the ones written
+    down have to be real."""
+    import ast
+    src = (BURNER / "app.py").read_text(encoding="utf-8")
+    for n in ast.walk(ast.parse(src)):
+        if isinstance(n, ast.Assign) and any(
+                getattr(t, "id", None) == "REMOTION_RECIPES" for t in n.targets):
+            recs = ast.literal_eval(n.value)
+    linked = {r["id"]: r["remocn"] for r in recs if r.get("remocn")}
+    assert linked, "no remocn correspondences recorded at all"
+    assert linked["XFollowCard"] == "x-follow-card"
+    for look, name in linked.items():
+        links = app.remocn_links(name)
+        assert links["install"] == f"@remocn/{name}"
+        assert links["source"].endswith(f"/registry/remocn/{name}/index.tsx")
+        assert links["docs_verified"] is False, (
+            "the docs path is remocn's convention and was never checked from "
+            "here -- remocn.dev is blocked and the public repo has no docs")
+
+
+def test_links_are_not_claimed_for_looks_that_have_no_counterpart():
+    """The in-house `bits` looks share no code with anything. Recording a
+    best-guess link for them would be a false citation."""
+    import ast
+    src = (BURNER / "app.py").read_text(encoding="utf-8")
+    for n in ast.walk(ast.parse(src)):
+        if isinstance(n, ast.Assign) and any(
+                getattr(t, "id", None) == "REMOTION_RECIPES" for t in n.targets):
+            recs = ast.literal_eval(n.value)
+    linked = {r["id"] for r in recs if r.get("remocn")}
+    for invented in ("Lightning", "Galaxy", "Plasma", "Silk", "Aurora",
+                     "HoloCard", "BounceCards"):
+        assert invented not in linked, f"{invented} has no real remocn counterpart"

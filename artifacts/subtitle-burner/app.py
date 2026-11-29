@@ -9830,6 +9830,24 @@ def can_behind_me():
     return jsonify(_behind_me_status())
 
 
+@app.route("/can/caption-track")
+def can_caption_track():
+    """Can this clip have an animated caption track, and what will it cost?
+
+    Same pattern as /can/behind-me: ask before offering, so nobody starts a
+    render the server cannot finish. Takes an optional `seconds` so the
+    answer carries a real estimate rather than a general warning -- these
+    are rendered frame by frame in a browser, where the app's normal
+    captions are burned by ffmpeg and effectively free.
+    """
+    raw = (request.args.get("seconds") or "").strip()
+    try:
+        seconds = float(raw) if raw else None
+    except ValueError:
+        seconds = None
+    return jsonify(_caption_track_status(seconds))
+
+
 @app.route("/segment-preview/<job_id>.png")
 def segment_preview(job_id: str):
     """The person matte for one frame, as a PNG.
@@ -20632,6 +20650,7 @@ REMOTION_RECIPES = (
                   }},
      }},
     {"id": "LineChart",
+     "remocn": "animated-line-chart",
      "words": ("line chart", "line graph", "trend line"),
      "dur": 4.0, "place": "full",
      # Mar..Sep, 24..74, against a hardcoded 20-80 axis that silently clipped
@@ -20649,6 +20668,8 @@ REMOTION_RECIPES = (
          "unit": {"type": "text", "max": 4},
      }},
     {"id": "WordHighlightCaptions",
+     # same effect; the remocn one uses real timings
+     "remocn": "caption-karaoke",
      "words": ("word highlight caption", "highlight captions", "karaoke caption"),
      "dur": 7.0, "place": "full",
      # Both elements already took `captions`; it was the wrapper that
@@ -20659,6 +20680,8 @@ REMOTION_RECIPES = (
          "spoken": {"type": "lines", "max_lines": 14, "max": 24},
      }},
     {"id": "PoppingWordCaptions",
+     # same effect; the remocn one uses real timings
+     "remocn": "caption-word-pop",
      "words": ("popping caption", "popping word", "pop captions"),
      "dur": 7.0, "place": "full",
      # Both elements already took `captions`; it was the wrapper that
@@ -20678,6 +20701,7 @@ REMOTION_RECIPES = (
          "photos": {"type": "pictures", "max_items": 3},
      }},
     {"id": "OnScreenMessages",
+     "remocn": "imessage-chat-flow",
      "words": ("on-screen message", "on-screen messages", "imessage overlay", "text message overlay"),
      "dur": 5.4, "place": "full",
      # Three bubbles, alternating sides. The layout is built around exactly
@@ -20689,35 +20713,42 @@ REMOTION_RECIPES = (
      "words": ("split text", "split title", "kinetic title", "hook title"),
      "dur": 3.0, "place": "full", "props": "text"},
     {"id": "BlurText",
+     "remocn": "soft-blur-in",
      "words": ("blur text", "blur title"),
      "dur": 3.0, "place": "full", "props": "text"},
     {"id": "CountUp",
      "words": ("count up", "count-up text", "counting text"),
      "dur": 3.0, "place": "full", "props": "count"},
     {"id": "TextType",
+     "remocn": "typewriter",
      "words": ("text type", "typewriter", "typed title"),
      "dur": 3.0, "place": "full", "props": "text"},
     {"id": "GradientText",
      "words": ("gradient text", "gradient title"),
      "dur": 3.0, "place": "full", "props": "text"},
     {"id": "GlitchText",
+     "remocn": "rgb-glitch-text",
      "words": ("glitch text", "glitch title"),
      "dur": 3.0, "place": "full", "props": "text"},
     {"id": "ShuffleText",
      "words": ("shuffle text", "shuffle title"),
      "dur": 3.0, "place": "full", "props": "text"},
     {"id": "DecryptedText",
+     "remocn": "matrix-decode",
      "words": ("decrypted text", "decrypt text", "matrix text"),
      "dur": 3.5, "place": "full", "props": "text"},
     {"id": "RotatingText",
      "words": ("rotating text", "rotating words", "word cycle"),
      "dur": 4.0, "place": "full", "props": "words"},
     {"id": "ShinyText",
+     "remocn": "shimmer-sweep",
      "words": ("shiny text", "shine text"),
      "dur": 3.0, "place": "full", "props": "text"},
     # remocn, vendored. The first look whose content slots match what a
     # person actually says about themselves -- see src/vendor/remocn.
     {"id": "XFollowCard",
+     # vendored from there
+     "remocn": "x-follow-card",
      "words": ("x follow card", "twitter card", "x profile card",
                "follow card", "x card"),
      "dur": 5.0, "place": "full",
@@ -20807,9 +20838,13 @@ REMOTION_RECIPES = (
      "words": ("plasma background", "plasma"),
      "dur": 5.0, "place": "full", "behind": True},
     {"id": "LooksLikeThis",
+     # same concept; remocn's is 663 lines to our 151 for both screenshot looks
+     "remocn": "looks-like-this",
      "words": ("looks like this", "look like this"),
      "dur": 5.0, "place": "full", "props": "shots"},
     {"id": "ScreenshotTour",
+     # same concept, far fuller
+     "remocn": "screenshot-tour",
      "words": ("screenshot tour", "screenshot walkthrough", "app screenshots", "screen tour"),
      "dur": 6.0, "place": "full", "props": "shots"},
 )
@@ -21253,6 +21288,301 @@ def _look_fields_prompt() -> str:
         "out and the look does not draw it at all. A picture field takes one of\n"
         "their asset ids or a subject to go and find, never a web address.\n"
         + "\n".join(lines))
+
+
+# ---- where a look's remocn counterpart lives ---------------------------------
+#
+# Recorded only where the correspondence is real. Most of this catalogue has
+# no remocn counterpart: the ten Remotion Elements come from remotion.dev,
+# and the ~32 `bits` looks are ours, named after React Bits components but
+# sharing no code with anything. A fuzzy name search happily pairs
+# "Lightning" with remocn's "UI Dropdown Menu Item", which is why only
+# deliberate matches are written down here.
+#
+# The source URL is the one these files are actually fetched from and is
+# verified -- remocn.dev itself is refused by this container's egress proxy.
+# The docs URL is remocn's conventional path; it could not be checked from
+# here, because the public repo carries the registry and not the docs site.
+
+REMOCN_HOME = "https://remocn.dev"
+REMOCN_SOURCE_FMT = ("https://raw.githubusercontent.com/Remocn/remocn/main"
+                     "/registry/remocn/{name}/index.tsx")
+REMOCN_DOCS_FMT = "https://remocn.dev/docs/components/{name}"
+
+
+def remocn_links(name: str) -> dict:
+    """Install id, verified source, and the conventional docs page."""
+    n = str(name or "").strip()
+    if not n:
+        return {}
+    return {
+        "id": n,
+        "install": f"@remocn/{n}",
+        "source": REMOCN_SOURCE_FMT.format(name=n),
+        "docs": REMOCN_DOCS_FMT.format(name=n),
+        "docs_verified": False,
+    }
+
+
+# ---- the transcript, in the shape @remotion/captions wants --------------------
+
+# How many words one caption track may carry. A four-minute talk is roughly
+# 800; the cap is a guard against a runaway transcript making a props file
+# nobody can render, not a limit anyone should reach.
+CAPTION_WORD_CAP = 4000
+
+
+def _captions_from_words(words, start_s: float = 0.0,
+                         end_s: float | None = None) -> list[dict]:
+    r"""`{word, start, end}` in seconds -> @remotion/captions' Caption[].
+
+    The same list build_ass is handed, so the two caption renderers agree
+    about what was said. Three details are load-bearing:
+
+      - timings are rebased on `start_s`, because the composition's frame 0
+        is the start of the clip, not the start of the video. Getting this
+        wrong does not crash; it silently shows the wrong words.
+      - every token after the first carries a LEADING SPACE. remocn's
+        caption-core decides where one word ends and the next begins with
+        /^\s/ on the token text -- without it a whole page renders as one
+        run-on word.
+      - timestampMs sits inside [startMs, endMs]. Remotion uses it to pick
+        the active token, and a value outside its own span puts the
+        highlight on the wrong word.
+    """
+    out: list[dict] = []
+    for w in (words or []):
+        if not isinstance(w, dict):
+            continue
+        text = str(w.get("word") or w.get("text") or "")
+        if not text.strip():
+            continue
+        try:
+            a = float(w.get("start"))
+            b = float(w.get("end"))
+        except (TypeError, ValueError):
+            continue                      # a word with no timing is not a caption
+        if end_s is not None and (a >= end_s or b <= start_s):
+            continue                      # outside the clip this track covers
+        a = max(a, start_s)
+        if end_s is not None:
+            b = min(b, end_s)
+        if b < a:
+            b = a
+        start_ms = int(round((a - start_s) * 1000))
+        end_ms = int(round((b - start_s) * 1000))
+        if end_ms < start_ms:
+            end_ms = start_ms
+        out.append({
+            "text": text.strip(),
+            "startMs": start_ms,
+            "endMs": end_ms,
+            "timestampMs": (start_ms + end_ms) // 2,
+            "confidence": None,
+        })
+        if len(out) >= CAPTION_WORD_CAP:
+            break
+    # caption-core binary-searches page start times, so the list has to be
+    # in order. Whisper's output is, but a re-timed or merged transcript may
+    # not be, and an out-of-order list fails by showing nothing rather than
+    # by raising.
+    out.sort(key=lambda c: c["startMs"])
+    # Spacing is applied here and only here, AFTER the sort -- the sort can
+    # change which token is first, and doing it in the loop above as well
+    # meant two places owned the rule and neither could be tested, because
+    # breaking one was silently repaired by the other.
+    for i, c in enumerate(out):
+        c["text"] = c["text"] if i == 0 else " " + c["text"]
+    return out
+
+
+# ---- caption tracks: remocn's 31 styles over a whole clip ---------------------
+#
+# Not a "look". Every other entry in REMOTION_RECIPES is a few seconds of
+# overlay dropped at a point on the timeline, and add_animation is how the
+# model asks for one. A caption track spans the clip and draws the words
+# that were actually spoken in it, so it is a different thing with a
+# different lifetime, and it lives in its own registry rather than being
+# squeezed into that one.
+#
+# What it costs is the reason it is opt-in. The app's own captions are ASS
+# burned by ffmpeg, which is effectively free. These are React rendered per
+# frame in a headless browser -- measured on this box, text-only
+# compositions run 0.2-0.5s a frame:
+#
+#     15s clip   450 frames    1.5-4 min
+#     30s clip   900 frames    3-7 min
+#     60s clip  1800 frames    6-15 min
+#
+# and static/timeline.js gives up at ten minutes. So ASS stays the default,
+# a remocn style is chosen deliberately, and anything past the ceiling below
+# is refused with a reason rather than started and abandoned.
+
+# The longest clip we will start a caption track for.
+#
+# 40s was the first guess and a test caught it: 40 x 30fps x 0.5s a frame is
+# exactly 600s, which is exactly when static/timeline.js gives up. A ceiling
+# that lands on the limit promises a render the browser abandons at the last
+# moment, after eight minutes of waiting. 30s estimates at 450s -- three
+# quarters of the budget, with room for a style slower than the ones
+# measured.
+CAPTION_TRACK_MAX_SECONDS = 30.0
+
+# What the client will wait for, from static/timeline.js's awaitCoEditorResult.
+# Named here so the ceiling above can be checked against it.
+CAPTION_TRACK_CLIENT_LIMIT_SECONDS = 600
+
+# Seconds per rendered frame, at the slow end of what was measured. Used only
+# to tell the user roughly what they are about to wait for -- deliberately
+# pessimistic, because a job that finishes early is a better surprise.
+CAPTION_TRACK_SECONDS_PER_FRAME = 0.5
+
+# id -> what the picker shows and what the composition needs. `extras` are
+# the props only some styles read; see src/looks/caption-styles.ts.
+CAPTION_TRACK_STYLES = (
+    {"id": "karaoke", "label": "Karaoke fill",
+     "words": ("karaoke", "karaoke caption", "fill caption")},
+    {"id": "highlight-box", "label": "Highlight box",
+     "words": ("highlight box", "box caption")},
+    {"id": "active-pop", "label": "Active word pop",
+     "words": ("active pop", "pop the spoken word")},
+    {"id": "word-pop", "label": "One word at a time",
+     "words": ("word pop", "one word at a time", "big word caption")},
+    {"id": "bounce-in", "label": "Bounce in", "words": ("bounce caption",)},
+    {"id": "blur-in", "label": "Blur in", "words": ("blur caption",)},
+    {"id": "rise", "label": "Rise", "words": ("rising caption", "rise caption")},
+    {"id": "typewriter", "label": "Typewriter",
+     "words": ("typewriter caption", "typed caption")},
+    {"id": "slot", "label": "Slot machine", "words": ("slot caption",)},
+    {"id": "subtitle", "label": "Broadcast subtitle",
+     "words": ("broadcast subtitle", "plain subtitle", "classic subtitle")},
+    {"id": "dim-progress", "label": "Dim and brighten",
+     "words": ("dim caption", "brighten caption")},
+    {"id": "underline", "label": "Underline sweep",
+     "words": ("underline caption",)},
+    {"id": "scramble", "label": "Scramble", "words": ("scramble caption",)},
+    {"id": "weight", "label": "Weight swell", "words": ("weight caption",)},
+    {"id": "emoji", "label": "Emoji pop", "words": ("emoji caption",),
+     "extras": ("emoji",)},
+    {"id": "speaker", "label": "Speaker colours",
+     "words": ("speaker caption", "two speaker caption"),
+     "extras": ("speakerColors",)},
+    {"id": "stack", "label": "Kinetic stack",
+     "words": ("stacked caption", "kinetic caption"), "extras": ("keywords",)},
+    {"id": "outline", "label": "Heavy outline",
+     "words": ("outline caption", "stroked caption")},
+    {"id": "marker", "label": "Marker swipe",
+     "words": ("marker caption", "highlighter caption"), "extras": ("keywords",)},
+    {"id": "stamp", "label": "Rubber stamp",
+     "words": ("stamp caption",), "extras": ("keywords",)},
+    {"id": "handwrite", "label": "Handwritten", "words": ("handwritten caption",)},
+    {"id": "redact", "label": "Redacted reveal", "words": ("redacted caption",)},
+    {"id": "prosody", "label": "Size follows delivery",
+     "words": ("prosody caption",)},
+    {"id": "timeline", "label": "Scrolling time strip",
+     "words": ("timeline caption", "time strip caption")},
+    {"id": "teleprompter", "label": "Teleprompter",
+     "words": ("teleprompter caption",)},
+    {"id": "knockout", "label": "Knockout plate", "words": ("knockout caption",)},
+    {"id": "slice", "label": "Sliced", "words": ("sliced caption",)},
+    {"id": "cube", "label": "3D cube turn", "words": ("cube caption",)},
+    {"id": "split-flap", "label": "Split flap", "words": ("split flap caption",)},
+    {"id": "label-maker", "label": "Label maker", "words": ("label maker caption",)},
+    {"id": "drop", "label": "Drop and bounce", "words": ("drop caption",)},
+)
+
+CAPTION_TRACK_IDS = tuple(st["id"] for st in CAPTION_TRACK_STYLES)
+
+
+def _caption_track_style(style_id: str) -> dict | None:
+    for st in CAPTION_TRACK_STYLES:
+        if st["id"] == str(style_id or ""):
+            return st
+    return None
+
+
+def _caption_track_estimate(seconds: float, fps: int = 30) -> int:
+    """Roughly how long a track will take to render, in seconds."""
+    return int(max(1.0, seconds) * fps * CAPTION_TRACK_SECONDS_PER_FRAME)
+
+
+def _caption_track_status(seconds: float | None = None) -> dict:
+    """Whether a caption track can be rendered, and what it will cost.
+
+    Same shape as the other capability answers, so the client and the
+    co-editor read one thing. `ok` false with a reason a person can act on,
+    never "unavailable".
+    """
+    st = _remotion_status()
+    if not st["ok"]:
+        return {"ok": False, "reason": "the animation renderer is not installed "
+                                       "on this server", "detail": st["missing"],
+                "styles": []}
+    out = {"ok": True, "reason": "", "styles": [
+        {"id": x["id"], "label": x["label"]} for x in CAPTION_TRACK_STYLES]}
+    if seconds is not None:
+        secs = float(seconds)
+        out["clip_seconds"] = round(secs, 2)
+        out["estimate_seconds"] = _caption_track_estimate(secs)
+        if secs > CAPTION_TRACK_MAX_SECONDS:
+            out["ok"] = False
+            out["reason"] = (
+                f"this clip is {secs:.0f} seconds, and an animated caption "
+                f"track is only quick enough up to "
+                f"{CAPTION_TRACK_MAX_SECONDS:.0f}. The normal captions have no "
+                f"limit and look the same on export.")
+    return out
+
+
+def _make_caption_track(style_id: str, words, *, timeline: dict | None = None,
+                        start_s: float = 0.0, end_s: float | None = None,
+                        extras: dict | None = None, fps: int = 30) -> dict:
+    """Render the spoken words of one clip as a transparent caption track.
+
+    Reuses _render_remotion_webm and the overlay asset path, because a track
+    is the same shape as an overlay: a transparent WebM composited over the
+    video. What differs is that it spans the clip and its timings are real.
+    """
+    st = _caption_track_style(style_id)
+    if st is None:
+        raise ValueError(f"unknown caption style: {style_id!r}")
+    caps = _captions_from_words(words, start_s=start_s, end_s=end_s)
+    if not caps:
+        raise ValueError("there are no words in this part of the video")
+
+    dur = (end_s - start_s) if end_s is not None else (caps[-1]["endMs"] / 1000.0)
+    dur = max(0.8, float(dur))
+    if dur > CAPTION_TRACK_MAX_SECONDS:
+        raise ValueError(_caption_track_status(dur)["reason"])
+
+    props = {**tokens.as_props(tokens.resolve(timeline)),
+             "style": st["id"], "captions": caps, "duration": round(dur, 3)}
+    for key in st.get("extras", ()):
+        val = (extras or {}).get(key)
+        if val:
+            props[key] = val
+
+    key = hashlib.md5(json.dumps(props, sort_keys=True).encode()).hexdigest()[:16]
+    src = CACHE_DIR / f"captiontrack_{st['id']}_{key}.webm"
+    if not (src.exists() and src.stat().st_size > 200):
+        # Always slow: even a short clip is hundreds of frames, which is an
+        # order of magnitude more than any look in the catalogue.
+        _render_remotion_webm("CaptionTrack", props, src, slow=True)
+    asset_id = hashlib.md5(src.name.encode()).hexdigest()
+    dest = ASSET_DIR / f"{asset_id}.webm"
+    ASSET_DIR.mkdir(parents=True, exist_ok=True)
+    if not dest.exists():
+        try:
+            os.link(src, dest)
+        except OSError:
+            shutil.copyfile(src, dest)
+    _write_asset_meta(asset_id, filename=f"Captions: {st['label']}",
+                      source="device", device_kind="captions", alpha=True)
+    return {"asset_id": asset_id, "kind": "video", "duration": round(dur, 3),
+            "style": st["id"], "label": st["label"], "words": len(caps),
+            "device": {"kind": "captions", "engine": "remotion",
+                       "composition": "CaptionTrack", "style": st["id"],
+                       "spec": {"props": props}}}
 
 
 def _look_content(rec: dict, content) -> dict:
