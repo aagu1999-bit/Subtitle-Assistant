@@ -28,6 +28,22 @@ export const BitsStage: React.FC<{
   </AbsoluteFill>
 );
 
+/**
+ * A keyframe ramp that cannot outgrow its slot.
+ *
+ * A look that divides its duration by a CONTENT-DEPENDENT count has a
+ * slot whose length the user decides. Fixed ramps then meet in the
+ * middle and the keyframes stop increasing, which Remotion does not
+ * tolerate: "inputRange must be strictly monotonically increasing".
+ *
+ * That is not a layout nit, it is a failed render, and it shipped --
+ * RotatingText with six words over four seconds is a 20-frame slot, so
+ * `[0, 10, slot - 10, slot]` became `[0, 10, 10, 20]`. Six words was
+ * always reachable. Use this for any ramp measured against a slot.
+ */
+export const slotRamp = (frames: number, slot: number): number =>
+  Math.max(1, Math.min(frames, slot / 3));
+
 export const useClock = () => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();

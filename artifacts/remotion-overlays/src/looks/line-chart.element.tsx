@@ -98,6 +98,9 @@ const LineChartInner: React.FC<
 					extrapolateLeft: 'clamp',
 					extrapolateRight: 'clamp',
 				});
+	// Which edge of the value badge to pin to its point. Centred in the
+	// middle of the plot, but anchored at the ends, where a centred badge
+	// overflows by half its own width -- and its width is the user's number.
 	const points = data.map(({label, value}, index) => ({
 		label,
 		value,
@@ -114,6 +117,9 @@ const LineChartInner: React.FC<
 		return `${path} L ${x} ${y}`;
 	}, '');
 	const latestPoint = points[points.length - 1];
+	const latestFrac = latestPoint.x / CHART_WIDTH;
+	const badgeAnchor =
+		latestFrac > 0.85 ? '-100%' : latestFrac < 0.15 ? '0%' : '-50%';
 
 	return (
 		<Interactive.Div
@@ -261,12 +267,19 @@ const LineChartInner: React.FC<
 							) : null,
 						)}
 					</div>
+					{/* The badge was centred on its point (`translate: -50%`) with
+					    `whiteSpace: nowrap`, and the LAST point sits at 99% of the
+					    plot. So half the badge hung past the right edge, and how
+					    much depended on the number: "12" fitted, 999,999,999 drew
+					    to x=1080, the frame's own edge, with the digits cut off.
+					    Anchoring instead of centring keeps it inside without
+					    shrinking the figure, which is the whole point of the look. */}
 					<div
 						style={{
 							left: `${(latestPoint.x / CHART_WIDTH) * 100}%`,
 							position: 'absolute',
 							top: `${(latestPoint.y / CHART_HEIGHT) * 100}%`,
-							translate: '-50% -140%',
+							translate: `${badgeAnchor} -140%`,
 						}}
 					>
 						<Interactive.Div

@@ -1,6 +1,6 @@
 import React from "react";
 import { AbsoluteFill, Easing, Img, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
-import { GOLD } from "./shared";
+import { GOLD, slotRamp } from "./shared";
 import { FitText, SAFE_X } from "../fit";
 
 /** Both captions were a fixed 42px/48px and ran off the frame on a long
@@ -110,9 +110,15 @@ export const ScreenshotTourLook: React.FC<ShotTourProps> = ({
     extrapolateLeft: "clamp", extrapolateRight: "clamp",
     easing: Easing.out(Easing.cubic),
   });
-  const op = interpolate(local, [0, 6, slot - 8, slot], [0, 1, 1, 0], {
-    extrapolateLeft: "clamp", extrapolateRight: "clamp",
-  });
+  // Same shape as the RotatingText crash, and safe today only because
+  // `items` caps at three pictures, which keeps the slot at 60 frames.
+  // Raise that cap and [0, 6, slot - 8, slot] stops increasing.
+  const op = interpolate(
+    local,
+    [0, slotRamp(6, slot), slot - slotRamp(8, slot), slot],
+    [0, 1, 1, 0],
+    {extrapolateLeft: "clamp", extrapolateRight: "clamp"},
+  );
   return (
     <AbsoluteFill style={{ background: "transparent", alignItems: "center", justifyContent: "center" }}>
       <FitText

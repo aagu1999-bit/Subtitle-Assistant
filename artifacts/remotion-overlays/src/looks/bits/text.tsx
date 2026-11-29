@@ -1,7 +1,7 @@
 import React from "react";
 import { Easing, interpolate, random } from "remotion";
 import {
-  BitsStage, CYAN, GOLD, GoldTitle, MINT, useClock,
+  BitsStage, CYAN, GOLD, GoldTitle, MINT, slotRamp, useClock,
   type BitsCountProps, type BitsTextProps, type BitsWordsProps,
 } from "./shared";
 
@@ -179,9 +179,8 @@ export const RotatingTextLook: React.FC<BitsWordsProps> = ({
   // [0, 10, 10, 20] and Remotion rejected it -- "inputRange must be
   // strictly monotonically increasing". Six words was always reachable;
   // the prose path capped at six too. Found by rendering it.
-  const ramp = (frames: number) => Math.max(1, Math.min(frames, slot / 3));
-  const rampY = ramp(10);
-  const rampOp = ramp(8);
+  const rampY = slotRamp(10, slot);
+  const rampOp = slotRamp(8, slot);
   const y = interpolate(local, [0, rampY, slot - rampY, slot], [40, 0, 0, -40], {
     extrapolateLeft: "clamp", extrapolateRight: "clamp",
   });
