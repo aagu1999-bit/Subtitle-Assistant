@@ -42,6 +42,20 @@ export const XFollowCardLook: React.FC<Partial<Tokens> & XFollowCardProps> = (
       location={props.location ?? ""}
       website={props.website ?? ""}
       joined={props.joined ?? ""}
+      // And the rest of the identity, for exactly the same reason. remocn
+      // defaults these to "remocn", "@remocn" and its own product pitch,
+      // so the picker's poster was an advert for remocn and an unfilled
+      // card in someone's video carried their name, not the user's. This
+      // repo already has that rule -- 03c3fd7, "the text looks say what
+      // the user said, and no one else's name" -- and this look was
+      // missed by it. Placeholders that read as placeholders.
+      name={props.name ?? "Your name"}
+      handle={props.handle ?? "@yourhandle"}
+      bio={props.bio ?? "One line about what you do."}
+      // remocn defaults this to TRUE, so every card drew a verification
+      // badge nobody had earned. A look may not award a credential any
+      // more than it may invent a follower count.
+      verified={props.verified ?? false}
     />
   );
 };

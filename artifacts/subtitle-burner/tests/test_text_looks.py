@@ -333,3 +333,90 @@ def test_words_become_captions_spread_across_the_clip():
     assert "confidence: null" in src, "@remotion/captions requires the field"
     assert "filter" in src, "empty words would become empty caption tokens"
     assert "durationInFrames / fps" in src, "timings are not tied to the clip"
+
+
+# ---- no vendored brand default reaches a render ------------------------------
+#
+# The guard above is `test_the_subscribe_nudge_does_not_advertise_remotion`,
+# and it is hardcoded to ONE look and ONE brand. So it could not possibly
+# catch the next instance, and did not: XFollowCard shipped remocn's own
+# name, handle, product pitch, location, website, join date AND a
+# verification badge, because the vendored component defaults every one of
+# them and the wrapper overrode only the two image URLs. The picker's
+# poster was an advert for remocn, and an unfilled card in someone's video
+# carried remocn's identity rather than theirs.
+#
+# This is the general form. A vendored component may default whatever it
+# likes -- it is third-party code and is kept verbatim on purpose -- but
+# any default that names its own brand has to be overridden by OUR wrapper
+# before it can reach a frame.
+
+BRAND_TOKENS = ("remocn", "remotion")
+
+# `prop = "value"` in a destructured parameter list, which is how all of
+# these components declare their defaults.
+_DEFAULT_RE = re.compile(r'^\s*(\w+)\s*=\s*"([^"]*)"\s*,\s*$', re.M)
+
+
+def _branded_defaults(path: Path) -> dict[str, str]:
+    """Props a vendored file defaults to something naming its own brand."""
+    out = {}
+    for prop, value in _DEFAULT_RE.findall(path.read_text()):
+        low = value.lower()
+        if any(b in low for b in BRAND_TOKENS):
+            out[prop] = value
+    return out
+
+
+def _wrappers_importing(vendor_dir: Path) -> list[Path]:
+    """Our own files under looks/ that import from this vendored module."""
+    needle = vendor_dir.name
+    found = []
+    for f in sorted(LOOKS.rglob("*.tsx")):
+        if f"vendor/{vendor_dir.parent.name}/{needle}" in f.read_text() \
+                or f'/{needle}"' in f.read_text():
+            found.append(f)
+    return found
+
+
+VENDOR_ROOT = BURNER.parent / "remotion-overlays" / "src" / "vendor"
+VENDORED = sorted(p for p in VENDOR_ROOT.rglob("index.tsx")
+                  if _branded_defaults(p))
+
+
+def test_there_is_something_to_check():
+    """If this ever empties, the test below is silently passing on nothing."""
+    assert VENDORED, (
+        "no vendored component declares a branded default any more -- if "
+        "that is real, delete this test; if the parser broke, fix it")
+
+
+@pytest.mark.parametrize("vendored", VENDORED, ids=lambda p: p.parent.name)
+def test_a_wrapper_overrides_every_branded_default(vendored):
+    branded = _branded_defaults(vendored)
+    wrappers = _wrappers_importing(vendored.parent)
+    assert wrappers, (
+        f"{vendored.parent.name} declares branded defaults {sorted(branded)} "
+        f"but no wrapper under looks/ imports it -- if it is rendered at all, "
+        f"those defaults reach the frame unchallenged")
+    text = "\n".join(code(w) for w in wrappers)
+    missed = sorted(
+        prop for prop in branded
+        if not re.search(rf'\b{re.escape(prop)}=\{{', text))
+    assert not missed, (
+        f"{vendored.parent.name} defaults {missed} to its own brand "
+        f"({', '.join(repr(branded[p]) for p in missed)}) and no wrapper "
+        f"overrides them, so that is what renders when the user supplies "
+        f"nothing -- somebody else's identity in their video")
+
+
+def test_the_follow_card_claims_no_verification_it_was_not_given():
+    """remocn defaults `verified` to true, so every card drew a blue check.
+
+    Not a brand string, so the test above cannot see it, but the same
+    wrong: a look may not award a credential any more than it may invent
+    a follower count, which this repo already forbids.
+    """
+    wrap = code(LOOKS / "XFollowCard.tsx")
+    assert re.search(r'verified=\{props\.verified \?\? false\}', wrap), \
+        "XFollowCard does not force `verified` off, so remocn's default true wins"
