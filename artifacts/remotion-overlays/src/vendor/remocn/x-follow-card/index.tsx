@@ -17,6 +17,11 @@
  *    somebody else's details presented as the user's. The wrapper passes
  *    "" for anything absent; this is what makes "" mean absent. Marked
  *    inline with LOCAL CHANGE.
+ * 3. The pinned post's text is a PROP. Upstream hardcodes "Shipping
+ *    something new today. Built entirely with Remotion and a lot of
+ *    coffee." -- remocn advertising Remotion, inside a card presented as
+ *    the user's own feed, and unreachable by any wrapper because it was
+ *    not a prop at all. Also marked LOCAL CHANGE.
  */
 "use client";
 
@@ -54,6 +59,9 @@ export interface XFollowCardProps {
   location?: string;
   website?: string;
   joined?: string;
+  /** LOCAL CHANGE: the pinned post's text. Upstream hardcodes remocn's
+   *  own demo post, which names Remotion. */
+  post?: string;
   verified?: boolean;
   accentColor?: string;
   orientation?: "horizontal" | "vertical";
@@ -643,12 +651,15 @@ function SamplePost({
   avatarUrl,
   accent,
   theme,
+  post,
 }: {
   name: string;
   handle: string;
   avatarUrl: string;
   accent: string;
   theme: Theme;
+  /** LOCAL CHANGE: was hardcoded here; see the header. */
+  post: string;
 }) {
   return (
     <div
@@ -690,8 +701,8 @@ function SamplePost({
             lineHeight: 1.4,
           }}
         >
-          Shipping something new today. Built entirely with Remotion and a lot
-          of coffee. More soon.
+          {/* LOCAL CHANGE: was remocn's own post, naming Remotion. */}
+          {post}
         </p>
         <div
           style={{
@@ -742,6 +753,9 @@ export function XFollowCard(props: XFollowCardProps) {
     location = "Tunisia",
     website = "remocn.tn",
     joined = "January 2024",
+    // LOCAL CHANGE: see the header. Neutral, because a default that names
+    // somebody else's product renders as if the user had written it.
+    post = "Posting something new today. More soon.",
     verified = true,
     accentColor = "#1d9bf0",
     orientation = "horizontal",
@@ -926,6 +940,7 @@ export function XFollowCard(props: XFollowCardProps) {
                 avatarUrl={avatarUrl}
                 accent={accentColor}
                 theme={t}
+                post={post}
               />
             </div>
           </div>

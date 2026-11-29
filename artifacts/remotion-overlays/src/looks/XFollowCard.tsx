@@ -50,7 +50,10 @@ export const XFollowCardLook: React.FC<Partial<Tokens> & XFollowCardProps> = (
       // the user said, and no one else's name" -- and this look was
       // missed by it. Placeholders that read as placeholders.
       name={props.name ?? "Your name"}
-      handle={props.handle ?? "@yourhandle"}
+      // No "@": the component draws one itself, in two places. Passing
+      // "@yourhandle" rendered "@@yourhandle" -- caught by looking at the
+      // re-warmed poster, not by any test.
+      handle={props.handle ?? "yourhandle"}
       bio={props.bio ?? "One line about what you do."}
       // remocn defaults this to TRUE, so every card drew a verification
       // badge nobody had earned. A look may not award a credential any

@@ -420,3 +420,82 @@ def test_the_follow_card_claims_no_verification_it_was_not_given():
     wrap = code(LOOKS / "XFollowCard.tsx")
     assert re.search(r'verified=\{props\.verified \?\? false\}', wrap), \
         "XFollowCard does not force `verified` off, so remocn's default true wins"
+
+
+# A brand name does not have to be a DEFAULT to reach the screen. remocn's
+# x-follow-card hardcoded its pinned post -- "Shipping something new today.
+# Built entirely with Remotion and a lot of coffee." -- as literal JSX, not
+# a prop, so no wrapper could override it and the test above could not see
+# it. It rendered in the picker's poster and in anyone's video.
+#
+# `test_no_look_renders_a_statistic_it_was_not_given` would have been the
+# natural home for this, and it skips `vendor` entirely. Vendored code is
+# exactly where a third party's own branding lives, so skipping it is
+# backwards for this particular question.
+
+# `from "x"` ANYWHERE in the line, not just at its start: a multi-line
+# import puts the specifier on a line beginning with `}`, which is how 33
+# files came back "drawing" the word remotion when they were importing it.
+_IMPORTY = re.compile(r'(^\s*(import|export\s+\*|const\s+\w+\s*=\s*require)\b'
+                      r'|\bfrom\s*["\'])')
+# Text between tags, with no expression or nested element in it.
+_JSX_TEXT = re.compile(r'>([^<>{}]+)<')
+_STRING = re.compile(r'"([^"\\]*(?:\\.[^"\\]*)*)"')
+
+
+def _is_branded(fragment: str) -> bool:
+    low = fragment.lower()
+    return any(re.search(rf'\b{b}\b', low) for b in BRAND_TOKENS)
+
+
+def _drawn_brand_hits(path: Path) -> list[str]:
+    """Brand tokens in text this vendored file DRAWS.
+
+    Only string literals and bare JSX text, never whole lines, because a
+    line-level scan flags things that are not drawn at all: the MIT
+    header, the `RemocnTheme` type, the `useRemocnTheme` hook. Those are
+    provenance and identifiers, and remocn's code is SUPPOSED to be full
+    of them.
+
+    Default parameters are skipped too -- `name = "remocn"` is drawn only
+    if no wrapper overrides it, which is exactly what
+    test_a_wrapper_overrides_every_branded_default already decides. Two
+    tests failing for one cause would push someone to edit the vendored
+    file, and the whole point of vendoring is not having to.
+
+    JSX text is matched over the WHOLE source rather than line by line.
+    That is not a detail: the bug this exists for spanned two lines --
+
+        Shipping something new today. Built entirely with Remotion and a lot
+        of coffee. More soon.
+
+    -- so the first line held no angle bracket at all, and a per-line
+    scan found nothing. The first version of this test passed while
+    failing to catch the one case it was written for.
+    """
+    src = code(path)
+    hits = []
+    for n, line in enumerate(src.splitlines(), 1):
+        if _IMPORTY.search(line) or _DEFAULT_RE.match(line + "\n"):
+            continue
+        for frag in _STRING.findall(line):
+            if _is_branded(frag):
+                hits.append(f"{n}: {frag.strip()!r}")
+    for m in _JSX_TEXT.finditer(src):
+        frag = m.group(1)
+        if _is_branded(frag):
+            n = src.count("\n", 0, m.start()) + 1
+            hits.append(f"{n}: {' '.join(frag.split())!r} (drawn text)")
+    return hits
+
+
+@pytest.mark.parametrize(
+    "vendored",
+    sorted(VENDOR_ROOT.rglob("*.tsx")),
+    ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_no_vendored_component_draws_its_own_brand(vendored):
+    hits = _drawn_brand_hits(vendored)
+    assert not hits, (
+        f"{vendored.relative_to(VENDOR_ROOT)} puts its own brand in text it "
+        f"draws, so it renders in the user's video and no wrapper can stop "
+        f"it:\n  " + "\n  ".join(hits))

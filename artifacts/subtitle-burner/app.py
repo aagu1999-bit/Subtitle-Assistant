@@ -20941,6 +20941,10 @@ REMOTION_RECIPES = (
          "location": {"type": "text", "max": 40},
          "website":  {"type": "text", "max": 40},
          "joined":   {"type": "text", "max": 24},
+         # The pinned post. A prop only because of a LOCAL CHANGE in the
+         # vendored component, which hardcoded remocn's own demo post --
+         # one that names Remotion, inside a card shown as the user's feed.
+         "post":     {"type": "text", "max": 160},
          "verified": {"type": "flag"},
          "avatarUrl": {"type": "picture"},
          "coverUrl":  {"type": "picture"},
