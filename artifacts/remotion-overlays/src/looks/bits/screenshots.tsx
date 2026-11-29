@@ -7,8 +7,19 @@ export type ShotItem = { id?: string; src: string };
 export type ShotTourProps = {
   duration?: number;
   caption?: string;
-  items?: ShotItem[];
+  /** Either shape. The prose path builds {id, src} from the staging ring;
+   *  an `items` PICTURES field is validated into a plain list of staged
+   *  srcs, because that is what _look_content produces for every picture
+   *  field. Accepting both here is what let the recipe name its field
+   *  after this prop instead of needing a mapping in app.py. */
+  items?: (ShotItem | string)[];
 };
+
+/** One shape, so nothing downstream has to care which arrived. */
+const asShots = (items: (ShotItem | string)[]): ShotItem[] =>
+  items
+    .map((it) => (typeof it === "string" ? { src: it } : it))
+    .filter((it): it is ShotItem => Boolean(it?.src));
 
 function srcOf(src: string) {
   if (/^(https?:|data:|file:|\/)/.test(src)) return src;
@@ -81,7 +92,7 @@ function useTour(count: number) {
 export const ScreenshotTourLook: React.FC<ShotTourProps> = ({
   items = [], caption = "screenshot tour",
 }) => {
-  const shots = items.filter((it) => it?.src);
+  const shots = asShots(items);
   const count = shots.length > 0 ? Math.max(shots.length, 2) : 3;
   const { slot, idx, local } = useTour(count);
   const item = shots[idx % Math.max(1, shots.length)] as ShotItem | undefined;
@@ -115,7 +126,7 @@ export const ScreenshotTourLook: React.FC<ShotTourProps> = ({
 export const LooksLikeThisLook: React.FC<ShotTourProps> = ({
   items = [], caption = "looks like this",
 }) => {
-  const shots = items.filter((it) => it?.src);
+  const shots = asShots(items);
   const count = 3;
   const { idx } = useTour(Math.max(count, shots.length || count));
   const slots = [-1, 0, 1];

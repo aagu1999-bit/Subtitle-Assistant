@@ -20847,39 +20847,83 @@ REMOTION_RECIPES = (
      }},
     {"id": "SplitText",
      "words": ("split text", "split title", "kinetic title", "hook title"),
-     "dur": 3.0, "place": "full", "props": "text"},
+     "dur": 3.0, "place": "full", "props": "text",
+     # The field is named after the component's own prop, so the validated
+     # value simply overrides the prose guess in _remotion_look_props --
+     # no per-recipe mapping. 48 matches _quoted_look_text's own cap, so
+     # nothing a sentence could carry is lost by moving over.
+     "fields": {"text": {"type": "text", "max": 48}}},
     {"id": "BlurText",
      "remocn": "soft-blur-in",
      "words": ("blur text", "blur title"),
-     "dur": 3.0, "place": "full", "props": "text"},
+     "dur": 3.0, "place": "full", "props": "text",
+     # The field is named after the component's own prop, so the validated
+     # value simply overrides the prose guess in _remotion_look_props --
+     # no per-recipe mapping. 48 matches _quoted_look_text's own cap, so
+     # nothing a sentence could carry is lost by moving over.
+     "fields": {"text": {"type": "text", "max": 48}}},
     {"id": "CountUp",
      "words": ("count up", "count-up text", "counting text"),
-     "dur": 3.0, "place": "full", "props": "count"},
+     "dur": 3.0, "place": "full", "props": "count",
+     # min/max mirror the clamp the prose branch already applied, so a
+     # declared number and a guessed one cannot disagree.
+     "fields": {"to": {"type": "number", "min": 0, "max": 99999999}}},
     {"id": "TextType",
      "remocn": "typewriter",
      "words": ("text type", "typewriter", "typed title"),
-     "dur": 3.0, "place": "full", "props": "text"},
+     "dur": 3.0, "place": "full", "props": "text",
+     # The field is named after the component's own prop, so the validated
+     # value simply overrides the prose guess in _remotion_look_props --
+     # no per-recipe mapping. 48 matches _quoted_look_text's own cap, so
+     # nothing a sentence could carry is lost by moving over.
+     "fields": {"text": {"type": "text", "max": 48}}},
     {"id": "GradientText",
      "words": ("gradient text", "gradient title"),
-     "dur": 3.0, "place": "full", "props": "text"},
+     "dur": 3.0, "place": "full", "props": "text",
+     # The field is named after the component's own prop, so the validated
+     # value simply overrides the prose guess in _remotion_look_props --
+     # no per-recipe mapping. 48 matches _quoted_look_text's own cap, so
+     # nothing a sentence could carry is lost by moving over.
+     "fields": {"text": {"type": "text", "max": 48}}},
     {"id": "GlitchText",
      "remocn": "rgb-glitch-text",
      "words": ("glitch text", "glitch title"),
-     "dur": 3.0, "place": "full", "props": "text"},
+     "dur": 3.0, "place": "full", "props": "text",
+     # The field is named after the component's own prop, so the validated
+     # value simply overrides the prose guess in _remotion_look_props --
+     # no per-recipe mapping. 48 matches _quoted_look_text's own cap, so
+     # nothing a sentence could carry is lost by moving over.
+     "fields": {"text": {"type": "text", "max": 48}}},
     {"id": "ShuffleText",
      "words": ("shuffle text", "shuffle title"),
-     "dur": 3.0, "place": "full", "props": "text"},
+     "dur": 3.0, "place": "full", "props": "text",
+     # The field is named after the component's own prop, so the validated
+     # value simply overrides the prose guess in _remotion_look_props --
+     # no per-recipe mapping. 48 matches _quoted_look_text's own cap, so
+     # nothing a sentence could carry is lost by moving over.
+     "fields": {"text": {"type": "text", "max": 48}}},
     {"id": "DecryptedText",
      "remocn": "matrix-decode",
      "words": ("decrypted text", "decrypt text", "matrix text"),
-     "dur": 3.5, "place": "full", "props": "text"},
+     "dur": 3.5, "place": "full", "props": "text",
+     # The field is named after the component's own prop, so the validated
+     # value simply overrides the prose guess in _remotion_look_props --
+     # no per-recipe mapping. 48 matches _quoted_look_text's own cap, so
+     # nothing a sentence could carry is lost by moving over.
+     "fields": {"text": {"type": "text", "max": 48}}},
     {"id": "RotatingText",
      "words": ("rotating text", "rotating words", "word cycle"),
-     "dur": 4.0, "place": "full", "props": "words"},
+     "dur": 4.0, "place": "full", "props": "words",
+     "fields": {"words": {"type": "lines", "max_lines": 6, "max": 24}}},
     {"id": "ShinyText",
      "remocn": "shimmer-sweep",
      "words": ("shiny text", "shine text"),
-     "dur": 3.0, "place": "full", "props": "text"},
+     "dur": 3.0, "place": "full", "props": "text",
+     # The field is named after the component's own prop, so the validated
+     # value simply overrides the prose guess in _remotion_look_props --
+     # no per-recipe mapping. 48 matches _quoted_look_text's own cap, so
+     # nothing a sentence could carry is lost by moving over.
+     "fields": {"text": {"type": "text", "max": 48}}},
     # remocn, vendored. The first look whose content slots match what a
     # person actually says about themselves -- see src/vendor/remocn.
     {"id": "XFollowCard",
@@ -20918,31 +20962,70 @@ REMOTION_RECIPES = (
      }},
     {"id": "SpotlightCard",
      "words": ("spotlight card",),
-     "dur": 4.0, "place": "full", "props": "text"},
+     "dur": 4.0, "place": "full", "props": "text",
+     # The field is named after the component's own prop, so the validated
+     # value simply overrides the prose guess in _remotion_look_props --
+     # no per-recipe mapping. 48 matches _quoted_look_text's own cap, so
+     # nothing a sentence could carry is lost by moving over.
+     "fields": {"text": {"type": "text", "max": 48}}},
     {"id": "GlassSurface",
      "words": ("glass surface", "glass card"),
-     "dur": 4.0, "place": "full", "props": "text"},
+     "dur": 4.0, "place": "full", "props": "text",
+     # The field is named after the component's own prop, so the validated
+     # value simply overrides the prose guess in _remotion_look_props --
+     # no per-recipe mapping. 48 matches _quoted_look_text's own cap, so
+     # nothing a sentence could carry is lost by moving over.
+     "fields": {"text": {"type": "text", "max": 48}}},
     {"id": "TiltedCard",
      "words": ("tilted card", "tilt card"),
-     "dur": 4.0, "place": "full", "props": "text"},
+     "dur": 4.0, "place": "full", "props": "text",
+     # The field is named after the component's own prop, so the validated
+     # value simply overrides the prose guess in _remotion_look_props --
+     # no per-recipe mapping. 48 matches _quoted_look_text's own cap, so
+     # nothing a sentence could carry is lost by moving over.
+     "fields": {"text": {"type": "text", "max": 48}}},
     {"id": "CardSwap",
      "words": ("card swap", "swap cards"),
-     "dur": 4.0, "place": "full", "props": "cards"},
+     "dur": 4.0, "place": "full", "props": "cards",
+     # Four labels of 20, exactly what the prose branch cut them to. The
+     # layouts are built around four cards, so this replaces their words
+     # rather than their number.
+     "fields": {"labels": {"type": "lines", "max_lines": 4, "max": 20}}},
     {"id": "CardStack",
      "words": ("card stack", "stack of cards"),
-     "dur": 4.0, "place": "full", "props": "cards"},
+     "dur": 4.0, "place": "full", "props": "cards",
+     # Four labels of 20, exactly what the prose branch cut them to. The
+     # layouts are built around four cards, so this replaces their words
+     # rather than their number.
+     "fields": {"labels": {"type": "lines", "max_lines": 4, "max": 20}}},
     {"id": "CircularCarousel",
      "words": ("circular carousel", "circle of cards"),
-     "dur": 5.0, "place": "full", "props": "cards"},
+     "dur": 5.0, "place": "full", "props": "cards",
+     # Four labels of 20, exactly what the prose branch cut them to. The
+     # layouts are built around four cards, so this replaces their words
+     # rather than their number.
+     "fields": {"labels": {"type": "lines", "max_lines": 4, "max": 20}}},
     {"id": "BounceCards",
      "words": ("bounce cards", "bouncing cards"),
-     "dur": 4.0, "place": "full", "props": "cards"},
+     "dur": 4.0, "place": "full", "props": "cards",
+     # Four labels of 20, exactly what the prose branch cut them to. The
+     # layouts are built around four cards, so this replaces their words
+     # rather than their number.
+     "fields": {"labels": {"type": "lines", "max_lines": 4, "max": 20}}},
     {"id": "HoloCard",
      "words": ("holo card", "holographic card"),
-     "dur": 4.0, "place": "full", "props": "text"},
+     "dur": 4.0, "place": "full", "props": "text",
+     # The field is named after the component's own prop, so the validated
+     # value simply overrides the prose guess in _remotion_look_props --
+     # no per-recipe mapping. 48 matches _quoted_look_text's own cap, so
+     # nothing a sentence could carry is lost by moving over.
+     "fields": {"text": {"type": "text", "max": 48}}},
     {"id": "BitsCounter",
      "words": ("counter card", "bits counter"),
-     "dur": 3.0, "place": "full", "props": "count"},
+     "dur": 3.0, "place": "full", "props": "count",
+     # min/max mirror the clamp the prose branch already applied, so a
+     # declared number and a guessed one cannot disagree.
+     "fields": {"to": {"type": "number", "min": 0, "max": 99999999}}},
     {"id": "Aurora",
      "words": ("aurora background", "aurora"),
      "dur": 5.0, "place": "full", "behind": True},
@@ -20977,12 +21060,20 @@ REMOTION_RECIPES = (
      # same concept; remocn's is 663 lines to our 151 for both screenshot looks
      "remocn": "looks-like-this",
      "words": ("looks like this", "look like this"),
-     "dur": 5.0, "place": "full", "props": "shots"},
+     "dur": 5.0, "place": "full", "props": "shots",
+     # `items` is staged through _look_content's picture path, so what
+     # reaches <Img> is a file we fetched -- never a URL from the model.
+     "fields": {"caption": {"type": "text", "max": 48},
+                "items": {"type": "pictures", "max_items": 3}}},
     {"id": "ScreenshotTour",
      # same concept, far fuller
      "remocn": "screenshot-tour",
      "words": ("screenshot tour", "screenshot walkthrough", "app screenshots", "screen tour"),
-     "dur": 6.0, "place": "full", "props": "shots"},
+     "dur": 6.0, "place": "full", "props": "shots",
+     # `items` is staged through _look_content's picture path, so what
+     # reaches <Img> is a file we fetched -- never a URL from the model.
+     "fields": {"caption": {"type": "text", "max": 48},
+                "items": {"type": "pictures", "max_items": 3}}},
 )
 
 
