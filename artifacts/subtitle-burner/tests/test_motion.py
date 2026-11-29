@@ -533,7 +533,10 @@ def test_slash_looks_bypass_gemini(app_mod, temp_db, monkeypatch):
     c = app_mod.app.test_client()
     cat = c.get("/co-editor/looks").get_json()
     ids = {g["id"] for g in cat["groups"]}
-    assert ids == {"effects", "hyperframes", "remotion", "effects-ref"}
+    # "captions" joined these when remocn's 31 caption styles landed. Still
+    # an exact set: a group quietly disappearing is the thing worth catching.
+    assert ids == {"effects", "hyperframes", "remotion", "captions",
+                   "effects-ref"}
     lean_item = next(it for it in cat["groups"][0]["items"] if it["slash"] == "lean-in")
     assert lean_item["blurb"] and lean_item["engine"] == "effects"
     wired = sum(len(g["items"]) for g in cat["groups"] if g["id"] != "effects-ref")
