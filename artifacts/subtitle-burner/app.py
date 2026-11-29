@@ -26901,6 +26901,10 @@ def _co_editor_looks_catalog() -> dict:
         {"id": "remotion", "label": "Remotion / Bits",
          "hint": "Subscribe, charts, titles, cards, backgrounds.",
          "items": []},
+        {"id": "captions", "label": "Caption styles",
+         "hint": "Animated captions from your transcript. Slower to render "
+                 "than the normal ones, which stay the default.",
+         "items": []},
         {"id": "effects-ref", "label": "Talking-head (not wired)",
          "hint": "In the look book only. Picking one will say so.",
          "items": []},
@@ -26942,6 +26946,27 @@ def _co_editor_looks_catalog() -> dict:
             "phrase": lid.replace("-", " "),
             "blurb": str(look.get("blurb") or look.get("title") or ""),
             "wired": False, "needs_text": False,
+        })
+    # Caption styles are their own group on purpose. Every other entry here
+    # is a few seconds of overlay dropped at a point, which is what
+    # add_animation asks for; a caption track spans the clip and draws what
+    # was said in it. Mixing them would let the model request a whole
+    # caption track as a three-second animation.
+    _cts = _caption_track_status()
+    by_id["captions"]["reachable"] = bool(_cts["ok"])
+    if not _cts["ok"]:
+        by_id["captions"]["hint"] += " NOT AVAILABLE here — " + _cts["reason"]
+    else:
+        by_id["captions"]["hint"] += (
+            f" Up to {CAPTION_TRACK_MAX_SECONDS:.0f}s a clip.")
+    for st in CAPTION_TRACK_STYLES:
+        by_id["captions"]["items"].append({
+            "id": st["id"], "engine": "captions",
+            "slash": f"captions-{st['id']}",
+            "phrase": st["label"],
+            "blurb": (st.get("words") or (st["label"],))[0],
+            "wired": bool(_cts["ok"]), "needs_text": False,
+            "caption_track": True,
         })
     return {"groups": groups}
 
@@ -27121,13 +27146,17 @@ def _warm_look_poster(rec: dict, *, force: bool = False) -> str:
     sketch, which is why this returns a status string rather than raising: the
     warm step reports per look and carries on.
     """
-    out = _look_still_path("remotion", rec)
+    out = _look_still_path(rec.get("engine") or "remotion", rec)
     if not force and out.exists() and out.stat().st_size > 32:
         return "cached"
     try:
         from PIL import Image
         props = _remotion_look_props(rec, "", None, None)
         props["duration"] = float(rec.get("dur") or 4.0)
+        # `preview` is what a look needs in order to be worth looking at. A
+        # caption style warmed with no transcript draws an empty frame --
+        # correct, and useless as a thumbnail.
+        props.update(rec.get("preview") or {})
         full = CACHE_DIR / f"poster_full_{rec['id']}.png"
         # The inkiest of the first few candidates, not the first that draws
         # anything. "Anything" picked a bar chart whose last bar had not
@@ -27135,7 +27164,8 @@ def _warm_look_poster(rec: dict, *, force: bool = False) -> str:
         # most of the look is on screen is the one worth showing.
         im, best = None, -1
         for frame in _look_still_frames(rec)[:POSTER_FRAME_TRIES]:
-            _render_remotion_still(rec["id"], props, full, frame=frame)
+            _render_remotion_still(rec.get("composition") or rec["id"],
+                                   props, full, frame=frame)
             cand = Image.open(full)
             cand.load()
             ink = _still_ink(cand)
@@ -27157,18 +27187,50 @@ def _warm_look_poster(rec: dict, *, force: bool = False) -> str:
         return f"failed: {str(exc)[:160]}"
 
 
+# What a caption style's poster says. Short enough to page in one go, long
+# enough that a style which groups words has something to group.
+CAPTION_POSTER_WORDS = "Ship it on Friday and tell nobody"
+
+
+def _caption_poster_recipes() -> list[dict]:
+    """The 31 caption styles, shaped like recipes so one warm covers them.
+
+    They are not recipes -- a caption track spans the clip and a look does
+    not -- but a poster is a poster, and duplicating the candidate-frame and
+    ink-picking logic to produce one would be the worse trade.
+    """
+    words = [{"word": w, "start": i * 0.40, "end": i * 0.40 + 0.36}
+             for i, w in enumerate(CAPTION_POSTER_WORDS.split())]
+    caps = _captions_from_words(words)
+    dur = round(len(words) * 0.40 + 0.3, 2)
+    out = []
+    for st in CAPTION_TRACK_STYLES:
+        preview = {"style": st["id"], "captions": caps}
+        if "keywords" in st.get("extras", ()):
+            preview["keywords"] = ["Friday", "nobody"]
+        if "emoji" in st.get("extras", ()):
+            preview["emoji"] = {"Friday": "\U0001F680"}
+        out.append({"id": st["id"], "engine": "captions",
+                    "composition": "CaptionTrack", "dur": dur,
+                    "words": st.get("words") or (st["label"],),
+                    "preview": preview})
+    return out
+
+
 def _warm_look_posters(ids: list[str] | None = None, *,
                        force: bool = False) -> dict:
-    """Warm every Remotion look's still. The build-time entry point.
+    """Warm every Remotion look's still, and every caption style's.
 
     Not called from a request. See warm_posters.py.
     """
     want = {str(i) for i in (ids or [])}
     report: dict[str, str] = {}
-    for rec in REMOTION_RECIPES:
-        if want and str(rec.get("id")) not in want:
+    for rec in list(REMOTION_RECIPES) + _caption_poster_recipes():
+        rid = str(rec.get("id"))
+        if want and rid not in want:
             continue
-        report[str(rec.get("id"))] = _warm_look_poster(rec, force=force)
+        key = f"caption:{rid}" if rec.get("engine") == "captions" else rid
+        report[key] = _warm_look_poster(rec, force=force)
     return report
 
 

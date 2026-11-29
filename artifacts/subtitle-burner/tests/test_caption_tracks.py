@@ -245,3 +245,116 @@ def test_links_are_not_claimed_for_looks_that_have_no_counterpart():
     for invented in ("Lightning", "Galaxy", "Plasma", "Silk", "Aurora",
                      "HoloCard", "BounceCards"):
         assert invented not in linked, f"{invented} has no real remocn counterpart"
+
+
+# ---- the picker -------------------------------------------------------------
+
+def _caption_group(monkeypatch, ok=True, missing=()):
+    monkeypatch.setattr(app, "_remotion_status",
+                        lambda: {"ok": ok, "missing": list(missing)})
+    cat = app._co_editor_looks_catalog()
+    return next(g for g in cat["groups"] if g["id"] == "captions")
+
+
+def test_every_style_is_offered_in_the_picker(monkeypatch):
+    g = _caption_group(monkeypatch)
+    assert len(g["items"]) == 31
+    assert {i["id"] for i in g["items"]} == set(app.CAPTION_TRACK_IDS)
+
+
+def test_caption_styles_are_not_animation_targets(monkeypatch):
+    """A look is a few seconds dropped at a point and add_animation asks for
+    one. A track spans the clip. If a style leaked into REMOTION_RECIPES the
+    model could request a whole caption track as a three-second animation."""
+    recipe_ids = {r["id"] for r in app.REMOTION_RECIPES}
+    assert not (set(app.CAPTION_TRACK_IDS) & recipe_ids)
+    g = _caption_group(monkeypatch)
+    assert all(i.get("caption_track") for i in g["items"])
+    assert all(i["engine"] == "captions" for i in g["items"])
+
+
+def test_the_picker_says_the_ceiling_when_it_can_render(monkeypatch):
+    g = _caption_group(monkeypatch, ok=True)
+    assert g["reachable"] is True
+    assert f"{app.CAPTION_TRACK_MAX_SECONDS:.0f}s" in g["hint"]
+    assert "default" in g["hint"].lower(), "it must say the normal captions stay"
+
+
+def test_the_picker_says_why_when_it_cannot(monkeypatch):
+    g = _caption_group(monkeypatch, ok=False, missing=["the Chrome headless shell"])
+    assert g["reachable"] is False
+    assert "NOT AVAILABLE" in g["hint"]
+    assert all(not i["wired"] for i in g["items"])
+
+
+# ---- posters ----------------------------------------------------------------
+
+def test_a_caption_poster_is_warmed_with_a_transcript():
+    """Warmed with no words a caption style draws an empty frame: correct,
+    and useless as a thumbnail."""
+    recs = app._caption_poster_recipes()
+    assert len(recs) == 31
+    for r in recs:
+        assert r["composition"] == "CaptionTrack"
+        assert r["preview"]["captions"], f"{r['id']} would warm with no words"
+        assert r["preview"]["style"] == r["id"]
+
+
+def test_the_styles_with_extras_get_them_in_the_preview():
+    by = {r["id"]: r for r in app._caption_poster_recipes()}
+    assert by["marker"]["preview"].get("keywords")
+    assert by["stamp"]["preview"].get("keywords")
+    assert by["emoji"]["preview"].get("emoji")
+    assert "keywords" not in by["karaoke"]["preview"], "an extra nobody reads"
+
+
+def test_the_warm_renders_the_composition_not_the_style_id(monkeypatch, tmp_path):
+    """The style id is 'karaoke'; the composition is 'CaptionTrack'. Passing
+    the id would ask Remotion for a composition that does not exist."""
+    seen = []
+
+    def fake_render(comp, props, out, *, frame=0, **k):
+        seen.append(comp)
+        from PIL import Image
+        Image.new("RGBA", (16, 28), (255, 255, 255, 255)).save(out, "PNG")
+
+    monkeypatch.setattr(app, "POSTER_DIR", tmp_path)
+    monkeypatch.setattr(app, "_render_remotion_still", fake_render)
+    rec = app._caption_poster_recipes()[0]
+    assert app._warm_look_poster(rec) == "ok"
+    assert set(seen) == {"CaptionTrack"}, seen
+
+
+def test_the_preview_props_actually_reach_the_render(monkeypatch, tmp_path):
+    got = {}
+
+    def fake_render(comp, props, out, *, frame=0, **k):
+        got.update(props)
+        from PIL import Image
+        Image.new("RGBA", (16, 28), (255, 255, 255, 255)).save(out, "PNG")
+
+    monkeypatch.setattr(app, "POSTER_DIR", tmp_path)
+    monkeypatch.setattr(app, "_render_remotion_still", fake_render)
+    rec = next(r for r in app._caption_poster_recipes() if r["id"] == "marker")
+    app._warm_look_poster(rec)
+    assert got.get("style") == "marker"
+    assert got.get("captions"), "the poster would have been an empty frame"
+    assert got.get("keywords")
+
+
+def test_a_caption_poster_is_written_under_its_own_engine(monkeypatch, tmp_path):
+    """Caption ids ('karaoke') and look ids live in one directory. The warm
+    has to use the recipe's engine, not assume 'remotion', or the day a look
+    is called 'karaoke' one poster silently overwrites the other."""
+    def fake_render(comp, props, out, *, frame=0, **k):
+        from PIL import Image
+        Image.new("RGBA", (16, 28), (255, 255, 255, 255)).save(out, "PNG")
+
+    monkeypatch.setattr(app, "POSTER_DIR", tmp_path)
+    monkeypatch.setattr(app, "_render_remotion_still", fake_render)
+    rec = next(r for r in app._caption_poster_recipes() if r["id"] == "karaoke")
+    assert app._warm_look_poster(rec) == "ok"
+    written = [f.name for f in tmp_path.iterdir()]
+    assert written == ["captions-karaoke.still.png"], written
+    assert app._look_still_path("captions", rec) != app._look_still_path(
+        "remotion", {"id": "karaoke"})
