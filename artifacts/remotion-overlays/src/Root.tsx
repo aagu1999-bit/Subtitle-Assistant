@@ -17,6 +17,8 @@ import * as Bits from "./looks/bits";
 import { XFollowCardLook } from "./looks/XFollowCard";
 import { CaptionTrack } from "./looks/CaptionTrack";
 import { TextEffectLook } from "./looks/TextEffect";
+import { ClaudeChatLook } from "./looks/ClaudeChat";
+import { SearchResultsLook } from "./looks/SearchResults";
 
 type DurProps = { duration?: number };
 
@@ -56,6 +58,11 @@ export const RemotionRoot: React.FC = () => (
     {/* The whole caption track, one composition for all 31 remocn styles.
         Length comes from `duration` like every other composition here. */}
     {/* remocn's single-slot text animations, one composition for all 14. */}
+    {/* RemotionUI scenes. Card-shaped, so they ride the ordinary overlay path. */}
+    <Composition id="ClaudeChat" component={ClaudeChatLook} durationInFrames={150}
+      defaultProps={{ duration: 5 }} {...NINE_BY_SIXTEEN} />
+    <Composition id="SearchResults" component={SearchResultsLook} durationInFrames={180}
+      defaultProps={{ duration: 6 }} {...NINE_BY_SIXTEEN} />
     <Composition id="TextEffect" component={TextEffectLook} durationInFrames={90}
       defaultProps={{ duration: 3, style: "soft-blur-in", text: "Ship it" }}
       {...NINE_BY_SIXTEEN} />

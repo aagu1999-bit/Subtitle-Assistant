@@ -20593,6 +20593,53 @@ _ORBIT_WORDS = ("orbit", "rotat", "carousel", "turntable", "trade places",
 
 REMOTION_RECIPES = (
 
+    # From RemotionUI (github.com/riaz37/remotion-ui, MIT) -- a different
+    # library from remocn. See src/vendor/remotionui/.
+    {"id": "SearchResults",
+     "words": ("search results", "search scene", "results populate",
+               "ranked results"),
+     "dur": 6.0, "place": "full", "composition": "SearchResults",
+     "remotionui": "search-results-populate",
+     "preview": {"query": "how do I burn captions",
+                 "results": [{"title": "Burn captions into a clip",
+                              "detail": "docs/captions/burn", "score": 0.94},
+                             {"title": "Word-level timings", 
+                              "detail": "docs/transcribe", "score": 0.81},
+                             {"title": "Export 9:16 for Reels",
+                              "detail": "docs/export/vertical", "score": 0.62}]},
+     "fields": {
+         "query":      {"type": "text", "max": 60},
+         "placeholder": {"type": "text", "max": 40},
+         "countLabel": {"type": "text", "max": 30},
+         "topLabel":   {"type": "text", "max": 20},
+         "results": {"type": "rows", "max_rows": 5,
+                     "required": ("title",),
+                     "cols": {
+                         "title":  {"type": "text", "max": 48},
+                         "detail": {"type": "text", "max": 48},
+                         "score":  {"type": "number", "min": 0, "max": 1,
+                                    "float": True},
+                     }},
+     }},
+    # A CUTAWAY, not an overlay: its root paints the theme's page colour
+    # full frame and takes no prop to stop it, so the video cuts to this
+    # card and back rather than it sitting over the speaker. Saying so here
+    # is the difference between an edit someone chose and one that surprised
+    # them -- see src/looks/ClaudeChat.tsx.
+    {"id": "ClaudeChat",
+     "words": ("claude chat", "ai composer", "prompt card", "chat composer"),
+     "dur": 5.0, "place": "full", "composition": "ClaudeChat",
+     "cutaway": True,
+     "remotionui": "claude-chat",
+     "preview": {"prompt": "Draft a launch post for Friday",
+                 "modelName": "Opus", "modelTier": "Max"},
+     "fields": {
+         "prompt":      {"type": "text", "max": 80},
+         "placeholder": {"type": "text", "max": 40},
+         "modelName":   {"type": "text", "max": 16},
+         "modelTier":   {"type": "text", "max": 10},
+     }},
+
     # remocn's single-slot text animations. One composition,
     # `TextEffect`, with the style chosen by a prop -- see
     # src/looks/text-effects.ts for why these twelve and not the
@@ -21399,6 +21446,31 @@ REMOCN_SOURCE_FMT = ("https://raw.githubusercontent.com/Remocn/remocn/main"
 REMOCN_DOCS_FMT = "https://remocn.dev/docs/components/{name}"
 
 
+REMOTIONUI_SOURCE_FMT = ("https://raw.githubusercontent.com/riaz37/remotion-ui"
+                         "/main/apps/web/registry/bases/default/{path}")
+REMOTIONUI_DOCS_FMT = "https://remotionui.com/docs/components/{name}"
+
+
+def remotionui_links(name: str, path: str = "") -> dict:
+    """RemotionUI is a second library, separate from remocn.
+
+    Vendored from GitHub raw rather than its CLI, for two reasons:
+    remotionui.com is refused by this container's egress proxy, and the CLI
+    posts usage telemetry to it. As with remocn, the docs URL is the
+    conventional path and was never reachable from here to check.
+    """
+    n = str(name or "").strip()
+    if not n:
+        return {}
+    return {
+        "id": n,
+        "install": f"npx remotion-ui@latest add {n}",
+        "source": REMOTIONUI_SOURCE_FMT.format(path=path) if path else "",
+        "docs": REMOTIONUI_DOCS_FMT.format(name=n),
+        "docs_verified": False,
+    }
+
+
 def remocn_links(name: str) -> dict:
     """Install id, verified source, and the conventional docs page."""
     n = str(name or "").strip()
@@ -21720,7 +21792,15 @@ def _look_content(rec: dict, content) -> dict:
             except (TypeError, ValueError):
                 return _MISSING
             lo, hi = spec.get("min", 0), spec.get("max", 99_999_999)
-            return int(max(lo, min(hi, n)))
+            n = max(lo, min(hi, n))
+            # int() by default, because the fields this was written for are
+            # counters and bar values where 24,813.4 would be odd. A field
+            # that is genuinely fractional says so: a 0-1 relevance score
+            # silently became 0 or 1, which threw away the ranking that was
+            # the whole point of the component reading it.
+            if spec.get("float"):
+                return round(n, int(spec.get("decimals", 3)))
+            return int(n)
         return _MISSING
 
     for key, raw in content.items():
