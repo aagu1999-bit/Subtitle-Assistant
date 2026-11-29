@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { cancelRender } from "remotion";
-import { fitText } from "@remotion/layout-utils";
+import { fitText, fitTextOnNLines } from "@remotion/layout-utils";
 import type { TextTransform } from "@remotion/layout-utils";
 
 /**
@@ -127,6 +127,57 @@ export const useFittedFontSize = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text, withinWidth, maxFontSize, fontFamily, fontWeight, minFontSize,
       fontReady, letterSpacing, textTransform]);
+
+/**
+ * The same, for a slot that is ALLOWED to wrap.
+ *
+ * `useFittedFontSize` puts the whole string on one line, which is right
+ * for a name plate and badly wrong for a display title: forcing a
+ * 50-character sentence onto one line shrinks it to nothing when it was
+ * always going to wrap onto three. So this fits it IN `maxLines` instead,
+ * and separately makes sure no single word is wider than the box --
+ * because wrapping cannot help an unbroken token, and fitTextOnNLines
+ * will happily report a size for a word it cannot break.
+ */
+export const useFittedFontSizeOnLines = ({
+  text,
+  withinWidth,
+  maxLines,
+  maxFontSize,
+  fontFamily,
+  fontWeight = 400,
+  minFontSize = 12,
+  fontReady = true,
+  letterSpacing,
+  textTransform,
+}: FitArgs & { readonly maxLines: number }): number =>
+  useMemo(() => {
+    const clean = (text ?? "").trim();
+    if (!clean || withinWidth <= 0 || maxLines <= 0 || !fontReady) {
+      return maxFontSize;
+    }
+    const common = {
+      fontFamily,
+      fontWeight,
+      letterSpacing,
+      textTransform,
+      validateFontIsLoaded: false,
+    } as const;
+    const wrapped = fitTextOnNLines({
+      ...common,
+      text: clean,
+      maxLines,
+      maxBoxWidth: withinWidth,
+      maxFontSize,
+    }).fontSize;
+    const words = clean.split(/\s+/).filter(Boolean);
+    const perWord = words.map(
+      (w) => fitText({ ...common, text: w, withinWidth }).fontSize,
+    );
+    return Math.max(minFontSize, Math.min(maxFontSize, wrapped, ...perWord));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, withinWidth, maxLines, maxFontSize, fontFamily, fontWeight,
+      minFontSize, fontReady, letterSpacing, textTransform]);
 
 /**
  * For slots that are genuinely multi-line -- a bio, a comment. Wrapping is

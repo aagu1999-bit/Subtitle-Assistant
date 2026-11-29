@@ -59,4 +59,47 @@ export const TEXT_EFFECTS: Record<string, TextEffectComponent> = {
 
 export const DEFAULT_TEXT_EFFECT = "soft-blur-in";
 
+/* What each effect actually DRAWS with, so the fitter can measure the same
+ * thing. fitText sees only what it is told: it cannot read the component's
+ * CSS, and getting this wrong is not a small error -- NameLowerThird
+ * overflowed its plate by exactly one pixel per character until its
+ * letterSpacing was handed over.
+ *
+ * All twelve share one family. The tracking is per effect, and these are
+ * NEGATIVE, so measuring without them under-sizes rather than overflows --
+ * but at 96px, -0.05em is nearly 5px a character, which over a long title
+ * is a whole word's worth of width thrown away.
+ *
+ * A test parses the vendored files and fails if either of these drifts
+ * from what is really in them. Keep that test, or this silently rots the
+ * next time remocn is re-downloaded.
+ */
+export const TEXT_EFFECT_FONT_FAMILY =
+  "var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif";
+
+export const TEXT_EFFECT_TRACKING: Record<string, string> = {
+  "blur-out-up": "-0.03em",
+  "bottom-up-letters": "-0.05em",
+  "focus-blur-resolve": "-0.03em",
+  "kinetic-center-build": "-0.03em",
+  "line-by-line-slide": "-0.03em",
+  "mask-reveal-up": "-0.03em",
+  "per-character-rise": "-0.05em",
+  "scale-down-fade": "-0.03em",
+  "short-slide-down": "-0.03em",
+  "short-slide-right": "-0.03em",
+  "soft-blur-in": "-0.05em",
+  "top-down-letters": "-0.05em",
+};
+
+/* These two set `whiteSpace: "nowrap"`, so their text CANNOT wrap and the
+ * whole string has to fit on one line. The other ten wrap, and forcing
+ * their string onto one line would shrink it for no reason. Measured: on
+ * the long phrase, short-slide-down was the one effect of twelve already
+ * inside the frame, because it is short by design. */
+export const TEXT_EFFECT_NOWRAP = new Set<string>([
+  "kinetic-center-build",
+  "short-slide-down",
+]);
+
 export const textEffectIds = (): string[] => Object.keys(TEXT_EFFECTS);
