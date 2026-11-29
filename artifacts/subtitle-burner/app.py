@@ -20592,6 +20592,95 @@ _ORBIT_WORDS = ("orbit", "rotat", "carousel", "turntable", "trade places",
 
 
 REMOTION_RECIPES = (
+
+    # remocn's single-slot text animations. One composition,
+    # `TextEffect`, with the style chosen by a prop -- see
+    # src/looks/text-effects.ts for why these twelve and not the
+    # other 455.
+    {"id": "TextBlurOutUp",
+     "words": ("blur out up",),
+     "dur": 3.0, "place": "full", "composition": "TextEffect",
+     "remocn": "blur-out-up",
+     "preview": {"style": "blur-out-up", "text": "Ship it on Friday"},
+     "fields": {"text": {"type": "text", "max": 60}},
+     "style": "blur-out-up"},
+    {"id": "TextBottomUpLetters",
+     "words": ("bottom up letters", "bottom-up letters"),
+     "dur": 3.0, "place": "full", "composition": "TextEffect",
+     "remocn": "bottom-up-letters",
+     "preview": {"style": "bottom-up-letters", "text": "Ship it on Friday"},
+     "fields": {"text": {"type": "text", "max": 60}},
+     "style": "bottom-up-letters"},
+    {"id": "TextFocusBlurResolve",
+     "words": ("focus blur resolve",),
+     "dur": 3.0, "place": "full", "composition": "TextEffect",
+     "remocn": "focus-blur-resolve",
+     "preview": {"style": "focus-blur-resolve", "text": "Ship it on Friday"},
+     "fields": {"text": {"type": "text", "max": 60}},
+     "style": "focus-blur-resolve"},
+    {"id": "TextKineticCenterBuild",
+     "words": ("kinetic center build",),
+     "dur": 3.0, "place": "full", "composition": "TextEffect",
+     "remocn": "kinetic-center-build",
+     "preview": {"style": "kinetic-center-build", "text": "Ship it on Friday"},
+     "fields": {"text": {"type": "text", "max": 60}},
+     "style": "kinetic-center-build"},
+    {"id": "TextLineByLineSlide",
+     "words": ("line by line slide", "line-by-line slide"),
+     "dur": 3.0, "place": "full", "composition": "TextEffect",
+     "remocn": "line-by-line-slide",
+     "preview": {"style": "line-by-line-slide", "text": "Ship it on Friday"},
+     "fields": {"text": {"type": "text", "max": 60}},
+     "style": "line-by-line-slide"},
+    {"id": "TextMaskRevealUp",
+     "words": ("mask reveal up",),
+     "dur": 3.0, "place": "full", "composition": "TextEffect",
+     "remocn": "mask-reveal-up",
+     "preview": {"style": "mask-reveal-up", "text": "Ship it on Friday"},
+     "fields": {"text": {"type": "text", "max": 60}},
+     "style": "mask-reveal-up"},
+    {"id": "TextPerCharacterRise",
+     "words": ("per character rise",),
+     "dur": 3.0, "place": "full", "composition": "TextEffect",
+     "remocn": "per-character-rise",
+     "preview": {"style": "per-character-rise", "text": "Ship it on Friday"},
+     "fields": {"text": {"type": "text", "max": 60}},
+     "style": "per-character-rise"},
+    {"id": "TextScaleDownFade",
+     "words": ("scale down fade",),
+     "dur": 3.0, "place": "full", "composition": "TextEffect",
+     "remocn": "scale-down-fade",
+     "preview": {"style": "scale-down-fade", "text": "Ship it on Friday"},
+     "fields": {"text": {"type": "text", "max": 60}},
+     "style": "scale-down-fade"},
+    {"id": "TextShortSlideDown",
+     "words": ("short slide down",),
+     "dur": 3.0, "place": "full", "composition": "TextEffect",
+     "remocn": "short-slide-down",
+     "preview": {"style": "short-slide-down", "text": "Ship it on Friday"},
+     "fields": {"text": {"type": "text", "max": 60}},
+     "style": "short-slide-down"},
+    {"id": "TextShortSlideRight",
+     "words": ("short slide right",),
+     "dur": 3.0, "place": "full", "composition": "TextEffect",
+     "remocn": "short-slide-right",
+     "preview": {"style": "short-slide-right", "text": "Ship it on Friday"},
+     "fields": {"text": {"type": "text", "max": 60}},
+     "style": "short-slide-right"},
+    {"id": "TextSoftBlurIn",
+     "words": ("soft blur in",),
+     "dur": 3.0, "place": "full", "composition": "TextEffect",
+     "remocn": "soft-blur-in",
+     "preview": {"style": "soft-blur-in", "text": "Ship it on Friday"},
+     "fields": {"text": {"type": "text", "max": 60}},
+     "style": "soft-blur-in"},
+    {"id": "TextTopDownLetters",
+     "words": ("top-down letters", "top down letters"),
+     "dur": 3.0, "place": "full", "composition": "TextEffect",
+     "remocn": "top-down-letters",
+     "preview": {"style": "top-down-letters", "text": "Ship it on Friday"},
+     "fields": {"text": {"type": "text", "max": 60}},
+     "style": "top-down-letters"},
     {"id": "YoutubeSubscribeNudge",
      "words": ("subscribe nudge", "subscribe button", "hit subscribe", "hit the bell", "subscribe"),
      "dur": 4.0, "place": "full",
@@ -21732,6 +21821,11 @@ def _remotion_look_props(rec: dict, description: str,
     # Declared content wins over anything guessed from the prose. A recipe
     # with no `fields` gets {} here, so every branch below is unchanged.
     named = _look_content(rec, content)
+    # A recipe that shares a composition with others says which one it is.
+    # TextEffect hosts twelve remocn animations behind one registration, so
+    # without this every one of them would render the default.
+    if rec.get("style"):
+        named = {"style": rec["style"], **named}
     if kind == "text":
         default = "ALEX CHEN" if rec["id"] == "ProfileCard" else "WATCH THIS"
         return {"text": _quoted_look_text(description, default), "color": brand, **look, **named}
@@ -22319,7 +22413,11 @@ def _make_remotion_look(rec: dict, description: str, timeline: dict | None,
         # against a 240s wall -- so it would have timed out on EVERY real
         # use and fallen back to motion.py, while rendering perfectly from
         # the CLI and passing every test, because no test renders.
-        _render_remotion_webm(rec["id"], {**props, "duration": dur}, src,
+        # `composition` when a recipe shares one -- the twelve TextEffect
+        # animations are one registration with a style prop, so rendering
+        # rec["id"] would ask Remotion for a composition that does not exist.
+        _render_remotion_webm(rec.get("composition") or rec["id"],
+                              {**props, "duration": dur}, src,
                               slow=bool(rec.get("slow")))
     asset_id = hashlib.md5(src.name.encode()).hexdigest()
     dest = ASSET_DIR / f"{asset_id}.webm"
@@ -22336,7 +22434,8 @@ def _make_remotion_look(rec: dict, description: str, timeline: dict | None,
     out = {"asset_id": asset_id, "kind": "video", "cached": False, "duration": round(dur, 3),
            "box": box,
            "device": {"kind": "animation", "engine": "remotion",
-                      "composition": rec["id"], "description": description,
+                      "composition": rec.get("composition") or rec["id"],
+                      "description": description,
                       "spec": {"props": props}}}
     if rec.get("behind"):
         out["behind"] = True

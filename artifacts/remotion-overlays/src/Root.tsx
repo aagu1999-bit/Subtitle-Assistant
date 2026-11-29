@@ -16,6 +16,7 @@ import { SplitTextLook } from "./looks/SplitText";
 import * as Bits from "./looks/bits";
 import { XFollowCardLook } from "./looks/XFollowCard";
 import { CaptionTrack } from "./looks/CaptionTrack";
+import { TextEffectLook } from "./looks/TextEffect";
 
 type DurProps = { duration?: number };
 
@@ -54,6 +55,10 @@ export const RemotionRoot: React.FC = () => (
         does not have to invent what it was not told. */}
     {/* The whole caption track, one composition for all 31 remocn styles.
         Length comes from `duration` like every other composition here. */}
+    {/* remocn's single-slot text animations, one composition for all 14. */}
+    <Composition id="TextEffect" component={TextEffectLook} durationInFrames={90}
+      defaultProps={{ duration: 3, style: "soft-blur-in", text: "Ship it" }}
+      {...NINE_BY_SIXTEEN} />
     <Composition id="CaptionTrack" component={CaptionTrack} durationInFrames={150}
       defaultProps={{ duration: 5, style: "karaoke" }} {...NINE_BY_SIXTEEN} />
     <Composition id="XFollowCard" component={XFollowCardLook} durationInFrames={150}
