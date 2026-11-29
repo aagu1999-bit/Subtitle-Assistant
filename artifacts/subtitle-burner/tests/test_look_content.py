@@ -250,3 +250,66 @@ def test_a_signature_mismatch_is_recorded_as_a_bug_not_as_unavailable(app_mod, m
     assert any(r.exc_info for r in caplog.records), "logged without a traceback"
     # the person still gets their video
     assert out["device"]["engine"] == "motion"
+
+
+# ---- the model is told the shape, not just the name -------------------------
+
+def _kinds_the_gate_handles(app_mod):
+    """Every `type` _look_content actually branches on, read from its source.
+
+    Read rather than listed, because a list here would drift exactly the
+    way the prompt did.
+    """
+    import inspect
+    src = inspect.getsource(app_mod._look_content)
+    kinds = set(re.findall(r'kind == "(\w+)"', src))
+    for group in re.findall(r'kind in \(([^)]*)\)', src):
+        kinds |= set(re.findall(r'"(\w+)"', group))
+    return kinds
+
+
+def test_every_field_type_is_described_to_the_model(app_mod):
+    """A type the gate accepts but the prompt does not describe is the
+    worst kind of broken: the model is told `results` exists, guesses the
+    shape, guesses wrong, the gate correctly drops it, and the look renders
+    its default. Nothing is reported anywhere.
+
+    rows, lines and pictures were in exactly that state for six looks.
+    """
+    handled = _kinds_the_gate_handles(app_mod)
+    assert handled, "could not read the gate's types -- this test is blind"
+    described = set(app_mod.FIELD_SHAPES)
+    missing = handled - described
+    assert not missing, (
+        f"the gate accepts {sorted(missing)} but the prompt never describes "
+        f"the shape, so the model has to guess it")
+
+
+def test_the_prompt_spells_out_a_row_shape(app_mod):
+    p = app_mod._look_fields_prompt()
+    assert "results(list of up to 5 objects: title*, detail, score number)" in p
+    assert "messages(list of up to 3 short strings)" in p
+    assert "photos(list of up to 3 pictures)" in p
+
+
+def test_required_row_keys_are_marked(app_mod):
+    """A row without them is dropped, so the model has to know which."""
+    p = app_mod._look_fields_prompt()
+    assert "label*" in p and "value number*" in p
+    assert "* marks a key a row must have" in p
+
+
+def test_the_advertised_row_shape_survives_the_gate(app_mod):
+    """What the prompt promises must be what the validator accepts --
+    otherwise the documentation is the bug."""
+    rec = next(r for r in app_mod.REMOTION_RECIPES if r["id"] == "SearchResults")
+    got = app_mod._look_content(rec, {"results": [
+        {"title": "Burn captions", "detail": "docs/captions", "score": 0.9}]})
+    assert got["results"] == [
+        {"title": "Burn captions", "detail": "docs/captions", "score": 0.9}], got
+
+
+def test_an_unknown_type_is_still_named_rather_than_hidden(app_mod):
+    """Belt and braces: if someone adds a type and skips FIELD_SHAPES, the
+    prompt should at least say what it is called."""
+    assert app_mod._field_shape("x", {"type": "whatsit"}) == "x(whatsit)"

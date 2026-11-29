@@ -21396,6 +21396,40 @@ def _quoted_look_text(description: str, default: str = "WATCH THIS") -> str:
     return (m.group(1) if m else default)[:48]
 
 
+# Every field type _look_content accepts, and how to describe it to the
+# model. A type missing from here is advertised as a bare name: the model
+# guesses the shape, guesses wrong, the gate drops it, and the look renders
+# its default with nothing reported anywhere. `rows`, `lines` and
+# `pictures` were in exactly that state -- SearchResults offered "results"
+# with no hint it was a list of {title, detail, score}.
+#
+# A test asserts this covers every type the gate handles, so the next one
+# cannot be added without the model being told.
+FIELD_SHAPES = {
+    "text":     lambda s: "",
+    "number":   lambda s: "(number)",
+    "flag":     lambda s: "(true/false)",
+    "picture":  lambda s: "(picture)",
+    "pictures": lambda s: f"(list of up to {int(s.get('max_items', 3))} pictures)",
+    "lines":    lambda s: f"(list of up to {int(s.get('max_lines', 6))} short strings)",
+    "rows":     lambda s: "(list of up to %d objects: %s)" % (
+        int(s.get("max_rows", 6)),
+        ", ".join(
+            f"{c}{'' if (s.get('cols') or {})[c].get('type','text') == 'text' else ' ' + (s.get('cols') or {})[c].get('type')}"
+            + ("*" if c in (s.get("required") or ()) else "")
+            for c in (s.get("cols") or {})
+        ) or "free-form",
+    ),
+}
+
+
+def _field_shape(name: str, spec: dict) -> str:
+    """One field, as the model should understand it."""
+    kind = spec.get("type", "text")
+    shape = FIELD_SHAPES.get(kind)
+    return name + (shape(spec) if shape else f"({kind})")
+
+
 def _look_fields_prompt() -> str:
     """The looks that take named content, and what each one takes.
 
@@ -21408,12 +21442,7 @@ def _look_fields_prompt() -> str:
         fields = rec.get("fields") or {}
         if not fields:
             continue
-        bits = []
-        for name, spec in fields.items():
-            kind = spec.get("type", "text")
-            bits.append(name + ("(picture)" if kind == "picture" else
-                                "(true/false)" if kind == "flag" else
-                                "(number)" if kind == "number" else ""))
+        bits = [_field_shape(name, spec) for name, spec in fields.items()]
         lines.append(f"  {rec['id']}: {', '.join(bits)}")
     if not lines:
         return ""
@@ -21423,6 +21452,7 @@ def _look_fields_prompt() -> str:
         "NEVER invent a number, a handle or a statistic to fill a field -- leave it\n"
         "out and the look does not draw it at all. A picture field takes one of\n"
         "their asset ids or a subject to go and find, never a web address.\n"
+        "A * marks a key a row must have -- rows missing it are dropped.\n"
         + "\n".join(lines))
 
 
