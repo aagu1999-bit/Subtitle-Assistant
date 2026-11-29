@@ -1,6 +1,23 @@
 import React from "react";
 import { Easing, Img, interpolate } from "remotion";
-import { BitsStage, CYAN, GOLD, MINT, useClock, type BitsCardProps, type BitsCountProps } from "./shared";
+import { BitsStage, CYAN, FONT, GOLD, MINT, useClock, type BitsCardProps, type BitsCountProps } from "./shared";
+import { FitText } from "../fit";
+
+/* Every card here is a FIXED width with 28px of padding, and every slot in
+ * it used to draw user text at a FIXED font size. So the first name longer
+ * than "ALEX CHEN" ran straight out of the card -- measured: ProfileCard
+ * given a 40-character name drew to x=1080, the frame's own edge, while
+ * the card it belongs to ends at 750.
+ *
+ * `inner()` is the only width that matters: the card's, less its padding.
+ * Pass it to FitText and the slot shrinks instead of spilling. */
+const CARD_PAD = 28;
+const inner = (cardWidth: number) => cardWidth - CARD_PAD * 2;
+const CARD_W = 420;          // the default Card width
+const SWAP_W = 340;
+const STACK_W = 360;
+const CAROUSEL_W = 200;
+const BOUNCE_W = 210;
 
 const Card: React.FC<{
   width?: number; height?: number; children: React.ReactNode;
@@ -53,17 +70,34 @@ export const ProfileCardLook: React.FC<BitsCardProps> = ({
               }}>{who.slice(0, 1)}</div>
             )}
           </div>
-          <div style={{ textAlign: "center", fontSize: 36, fontWeight: 800 }}>{who}</div>
+          <FitText
+            withinWidth={inner(CARD_W)} maxFontSize={36} maxLines={2}
+            fontFamily={FONT} fontWeight={800}
+            style={{ textAlign: "center" }}
+          >
+            {who}
+          </FitText>
           {handle ? (
-            <div style={{ textAlign: "center", opacity: 0.7, marginTop: 6 }}>
+            <FitText
+              withinWidth={inner(CARD_W)} maxFontSize={20} maxLines={1}
+              fontFamily={FONT}
+              style={{ textAlign: "center", opacity: 0.7, marginTop: 6 }}
+            >
               {handle.startsWith("@") ? handle : "@" + handle}
-            </div>
+            </FitText>
           ) : null}
           {stats.length ? (
             <div style={{ display: "flex", justifyContent: "space-around", marginTop: "auto", paddingTop: 20 }}>
               {stats.map(([n, l]) => (
                 <div key={l} style={{ textAlign: "center" }}>
-                  <div style={{ fontSize: 28, fontWeight: 800, color: GOLD }}>{n}</div>
+                  <FitText
+                    withinWidth={Math.floor(inner(CARD_W) / 2) - 12}
+                    maxFontSize={28} maxLines={1}
+                    fontFamily={FONT} fontWeight={800}
+                    style={{ color: GOLD }}
+                  >
+                    {n}
+                  </FitText>
                   <div style={{ opacity: 0.6, fontSize: 16 }}>{l}</div>
                 </div>
               ))}
@@ -85,7 +119,12 @@ export const SpotlightCardLook: React.FC<BitsCardProps> = ({ text = "SPOTLIGHT" 
         background: `radial-gradient(420px 280px at ${x}% ${y}%, ${GOLD}55, rgba(20,20,28,0.92) 55%)`,
         justifyContent: "flex-end",
       }}>
-        <div style={{ fontSize: 40, fontWeight: 800 }}>{text}</div>
+        <FitText
+          withinWidth={inner(CARD_W)} maxFontSize={40} maxLines={3}
+          fontFamily={FONT} fontWeight={800}
+        >
+          {text}
+        </FitText>
         <div style={{ opacity: 0.7, marginTop: 8 }}>A light that travels on the clock.</div>
       </Card>
     </BitsStage>
@@ -99,7 +138,13 @@ export const GlassSurfaceLook: React.FC<BitsCardProps> = ({ text = "GLASS" }) =>
       border: "1px solid rgba(255,255,255,0.4)",
       justifyContent: "center", alignItems: "center",
     }}>
-      <div style={{ fontSize: 48, fontWeight: 800, color: GOLD }}>{text}</div>
+      <FitText
+        withinWidth={inner(CARD_W)} maxFontSize={48} maxLines={3}
+        fontFamily={FONT} fontWeight={800}
+        style={{ color: GOLD, textAlign: "center" }}
+      >
+        {text}
+      </FitText>
     </Card>
   </BitsStage>
 );
@@ -115,7 +160,13 @@ export const TiltedCardLook: React.FC<BitsCardProps> = ({ text = "TILT" }) => {
           transform: `rotateX(${rx}deg) rotateY(${ry}deg)`,
           justifyContent: "center", alignItems: "center",
         }}>
-          <div style={{ fontSize: 48, fontWeight: 800, color: GOLD }}>{text}</div>
+          <FitText
+            withinWidth={inner(CARD_W)} maxFontSize={48} maxLines={3}
+            fontFamily={FONT} fontWeight={800}
+            style={{ color: GOLD, textAlign: "center" }}
+          >
+            {text}
+          </FitText>
         </Card>
       </div>
     </BitsStage>
@@ -130,7 +181,7 @@ export const CardSwapLook: React.FC<BitsCardProps> = ({ labels = ["One", "Two"] 
     extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: Easing.inOut(Easing.cubic),
   });
   const card = (label: string, front: boolean) => (
-    <Card width={340} height={420} style={{
+    <Card width={SWAP_W} height={420} style={{
       position: "absolute",
       transform: front
         ? `translate(${(0.5 - t) * 220}px, 0) scale(${1 - t * 0.08})`
@@ -138,7 +189,13 @@ export const CardSwapLook: React.FC<BitsCardProps> = ({ labels = ["One", "Two"] 
       zIndex: front ? (t < 0.5 ? 2 : 1) : (t < 0.5 ? 1 : 2),
       justifyContent: "center", alignItems: "center",
     }}>
-      <div style={{ fontSize: 44, fontWeight: 800, color: GOLD }}>{label}</div>
+      <FitText
+        withinWidth={inner(SWAP_W)} maxFontSize={44} maxLines={2}
+        fontFamily={FONT} fontWeight={800}
+        style={{ color: GOLD, textAlign: "center" }}
+      >
+        {label}
+      </FitText>
     </Card>
   );
   return (
@@ -163,13 +220,19 @@ export const CardStackLook: React.FC<BitsCardProps> = ({ labels = ["One", "Two",
           });
           const n = items.length;
           return (
-            <Card key={i} width={360} height={440} style={{
+            <Card key={i} width={STACK_W} height={440} style={{
               position: "absolute", left: 10 + i * 10, top: (n - 1 - i) * 18,
               transform: `translateY(${(1 - p) * 30}px) rotate(${(i - 1) * 3}deg)`,
               opacity: p, zIndex: i,
               justifyContent: "center", alignItems: "center",
             }}>
-              <div style={{ fontSize: 40, fontWeight: 800, color: GOLD }}>{label}</div>
+              <FitText
+                withinWidth={inner(STACK_W)} maxFontSize={40} maxLines={2}
+                fontFamily={FONT} fontWeight={800}
+                style={{ color: GOLD, textAlign: "center" }}
+              >
+                {label}
+              </FitText>
             </Card>
           );
         })}
@@ -191,14 +254,20 @@ export const CircularCarouselLook: React.FC<BitsCardProps> = ({ labels = ["One",
           const y = Math.sin(ang) * 150;
           const depth = (Math.sin(ang) + 1) / 2;
           return (
-            <Card key={i} width={200} height={260} style={{
+            <Card key={i} width={CAROUSEL_W} height={260} style={{
               position: "absolute", left: 260 + x, top: 230 + y,
               transform: `scale(${0.72 + depth * 0.32})`,
               zIndex: Math.round(depth * 10),
               opacity: 0.55 + depth * 0.45,
               justifyContent: "center", alignItems: "center",
             }}>
-              <div style={{ fontSize: 28, fontWeight: 800, color: GOLD, textAlign: "center" }}>{label}</div>
+              <FitText
+                withinWidth={inner(CAROUSEL_W)} maxFontSize={28} maxLines={3}
+                fontFamily={FONT} fontWeight={800}
+                style={{ color: GOLD, textAlign: "center" }}
+              >
+                {label}
+              </FitText>
             </Card>
           );
         })}
@@ -220,11 +289,17 @@ export const BounceCardsLook: React.FC<BitsCardProps> = ({ labels = ["One", "Two
             easing: Easing.out(Easing.exp),
           });
           return (
-            <Card key={i} width={210} height={280} style={{
+            <Card key={i} width={BOUNCE_W} height={280} style={{
               transform: `translateY(${y}px)`,
               justifyContent: "center", alignItems: "center",
             }}>
-              <div style={{ fontSize: 28, fontWeight: 800, color: GOLD, textAlign: "center" }}>{label}</div>
+              <FitText
+                withinWidth={inner(BOUNCE_W)} maxFontSize={28} maxLines={3}
+                fontFamily={FONT} fontWeight={800}
+                style={{ color: GOLD, textAlign: "center" }}
+              >
+                {label}
+              </FitText>
             </Card>
           );
         })}
@@ -245,9 +320,16 @@ export const HoloCardLook: React.FC<BitsCardProps> = ({ text = "HOLO" }) => {
           width: "100%", height: "100%", borderRadius: 20,
           background: "rgba(10,10,16,0.55)",
           display: "flex", alignItems: "center", justifyContent: "center",
-          fontSize: 56, fontWeight: 800, color: "#fff",
           textShadow: `0 0 24px ${GOLD}`,
-        }}>{text}</div>
+        }}>
+          <FitText
+            withinWidth={inner(CARD_W) - 24} maxFontSize={56} maxLines={3}
+            fontFamily={FONT} fontWeight={800}
+            style={{ color: "#fff", textAlign: "center" }}
+          >
+            {text}
+          </FitText>
+        </div>
       </Card>
     </BitsStage>
   );
@@ -262,9 +344,13 @@ export const BitsCounterLook: React.FC<BitsCountProps> = ({ to = 10000, color = 
     <BitsStage>
       <Card height={360} style={{ justifyContent: "center", alignItems: "center" }}>
         <div style={{ opacity: 0.6, letterSpacing: 3, fontSize: 16, marginBottom: 12 }}>COUNT</div>
-        <div style={{
-          fontSize: 88, fontWeight: 800, color, fontVariantNumeric: "tabular-nums",
-        }}>{Math.round(n).toLocaleString("en-US")}</div>
+        <FitText
+          withinWidth={inner(CARD_W)} maxFontSize={88} maxLines={1}
+          fontFamily={FONT} fontWeight={800}
+          style={{ color, fontVariantNumeric: "tabular-nums" }}
+        >
+          {Math.round(n).toLocaleString("en-US")}
+        </FitText>
       </Card>
     </BitsStage>
   );

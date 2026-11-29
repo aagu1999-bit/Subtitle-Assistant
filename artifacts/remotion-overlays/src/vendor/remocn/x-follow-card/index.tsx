@@ -5,10 +5,18 @@
  *
  * Not installed with the shadcn CLI: remocn.dev is unreachable from this
  * build environment (the egress proxy refuses it), so these files came from
- * raw.githubusercontent.com. The ONLY edit is the import paths -- remocn
- * ships "@/lib/..." aliases and this project has no "@/" alias, so they are
- * rewritten relative. Nothing else is changed, so updating is a re-download
- * plus the same rewrite.
+ * raw.githubusercontent.com. Updating is a re-download plus exactly two
+ * edits, both listed here:
+ *
+ * 1. Import paths. remocn ships "@/lib/..." aliases and this project has
+ *    no "@/" alias, so they are rewritten relative.
+ * 2. MetaRow skips an item whose value is empty, instead of drawing the
+ *    icon with nothing beside it. Upstream draws all three rows
+ *    unconditionally, so a card given a name but no location kept
+ *    remocn's own "Tunisia / remocn.tn / Joined January 2024" on screen --
+ *    somebody else's details presented as the user's. The wrapper passes
+ *    "" for anything absent; this is what makes "" mean absent. Marked
+ *    inline with LOCAL CHANGE.
  */
 "use client";
 
@@ -388,6 +396,32 @@ function MetaRow({
     color: theme.fgMuted,
     fontFamily: FONT_FAMILY,
   } as const;
+  // LOCAL CHANGE: upstream draws all three unconditionally. An absent
+  // field has to draw nothing, or the card shows remocn's demo details as
+  // if they were the user's.
+  const items = [
+    location.trim() ? (
+      <span key="location" style={itemStyle}>
+        <PinIcon color={theme.fgMuted} />
+        {location}
+      </span>
+    ) : null,
+    website.trim() ? (
+      <span key="website" style={itemStyle}>
+        <LinkIcon color={theme.fgMuted} />
+        <span style={{ color: accent }}>{website}</span>
+      </span>
+    ) : null,
+    joined.trim() ? (
+      <span key="joined" style={itemStyle}>
+        <CalendarIcon color={theme.fgMuted} />
+        {`Joined ${joined}`}
+      </span>
+    ) : null,
+  ].filter(Boolean);
+  if (items.length === 0) {
+    return null;
+  }
   return (
     <div
       style={{
@@ -397,18 +431,7 @@ function MetaRow({
         marginTop: 14,
       }}
     >
-      <span style={itemStyle}>
-        <PinIcon color={theme.fgMuted} />
-        {location}
-      </span>
-      <span style={itemStyle}>
-        <LinkIcon color={theme.fgMuted} />
-        <span style={{ color: accent }}>{website}</span>
-      </span>
-      <span style={itemStyle}>
-        <CalendarIcon color={theme.fgMuted} />
-        {`Joined ${joined}`}
-      </span>
+      {items}
     </div>
   );
 }

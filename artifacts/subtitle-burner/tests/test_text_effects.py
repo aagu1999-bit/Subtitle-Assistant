@@ -123,3 +123,100 @@ def test_the_vendored_text_tree_carries_the_licence():
                if "Vendored from https://github.com/Remocn/remocn (MIT)"
                not in f.read_text(encoding="utf-8")[:900]]
     assert not missing, missing
+
+
+# ---------------------------------------------------------------------------
+# What the fitter measures must be what the component draws.
+#
+# TextEffect.tsx fits the text to the box, and `fitText` sees ONLY what it
+# is handed: it cannot read the component's CSS. NameLowerThird overflowed
+# its plate by exactly one pixel per character -- a 48-character title by
+# 48px, a 38-character word by 38px -- purely because its `letterSpacing`
+# was never passed to the measurement. So the tracking and the family are
+# declared beside the registry in text-effects.ts, and these tests read the
+# vendored files and fail if either drifts.
+#
+# That matters because the vendored tree is a re-download away from
+# changing under us: the whole point of src/vendor is that it is remocn
+# verbatim. A re-download that changed a letterSpacing would silently make
+# every fitted size wrong, with no error anywhere.
+
+TEXT_EFFECTS_TS = (LOOKS / "text-effects.ts").read_text()
+
+
+def _declared_map(name: str) -> dict[str, str]:
+    """Parse a `Record<string, string>` literal out of text-effects.ts."""
+    m = re.search(name + r"\s*:\s*Record<string, string>\s*=\s*\{(.*?)\n\};",
+                  TEXT_EFFECTS_TS, re.S)
+    assert m, f"{name} is not declared in text-effects.ts"
+    return dict(re.findall(r'"([^"]+)":\s*"([^"]+)"', m.group(1)))
+
+
+def _declared_set(name: str) -> set[str]:
+    m = re.search(name + r"\s*=\s*new Set<string>\(\[(.*?)\]\);",
+                  TEXT_EFFECTS_TS, re.S)
+    assert m, f"{name} is not declared in text-effects.ts"
+    return set(re.findall(r'"([^"]+)"', m.group(1)))
+
+
+def _vendored_style(effect_id: str) -> str:
+    return (VENDOR / "text" / effect_id / "index.tsx").read_text()
+
+
+EFFECT_IDS = sorted(p.name for p in (VENDOR / "text").iterdir() if p.is_dir())
+
+
+@pytest.mark.parametrize("effect_id", EFFECT_IDS)
+def test_declared_tracking_matches_the_vendored_file(effect_id):
+    declared = _declared_map("TEXT_EFFECT_TRACKING")
+    assert effect_id in declared, (
+        f"{effect_id} has no entry in TEXT_EFFECT_TRACKING, so TextEffect "
+        f"measures it without its letter spacing")
+    found = re.findall(r'letterSpacing:\s*"([^"]+)"', _vendored_style(effect_id))
+    assert found, f"{effect_id} sets no letterSpacing any more"
+    assert len(set(found)) == 1, (
+        f"{effect_id} now uses more than one letterSpacing ({sorted(set(found))}) "
+        f"-- one declared value can no longer describe it")
+    assert declared[effect_id] == found[0], (
+        f"{effect_id} draws at letterSpacing {found[0]} but TEXT_EFFECT_TRACKING "
+        f"says {declared[effect_id]}, so every fitted size for it is wrong")
+
+
+@pytest.mark.parametrize("effect_id", EFFECT_IDS)
+def test_declared_family_matches_the_vendored_file(effect_id):
+    m = re.search(r'TEXT_EFFECT_FONT_FAMILY\s*=\s*\n?\s*"([^"]+)"',
+                  TEXT_EFFECTS_TS)
+    assert m, "TEXT_EFFECT_FONT_FAMILY is not declared"
+    assert m.group(1) in _vendored_style(effect_id), (
+        f"{effect_id} no longer draws in TEXT_EFFECT_FONT_FAMILY, so it is "
+        f"measured in a font it does not use")
+
+
+@pytest.mark.parametrize("effect_id", EFFECT_IDS)
+def test_nowrap_set_matches_the_vendored_files(effect_id):
+    """Which effects can wrap decides HOW they are fitted.
+
+    An effect that cannot wrap has to fit its whole string on one line. An
+    effect that can wrap is fitted into four lines instead -- forcing its
+    string onto one would shrink a title that was always going to take
+    three. Getting this backwards is not a crash, just a title nobody can
+    read, so it is pinned here.
+    """
+    declared = _declared_set("TEXT_EFFECT_NOWRAP")
+    drawn_nowrap = bool(re.search(r'whiteSpace:\s*"nowrap"',
+                                  _vendored_style(effect_id)))
+    assert (effect_id in declared) == drawn_nowrap, (
+        f"{effect_id}: vendored file "
+        f"{'sets' if drawn_nowrap else 'does not set'} whiteSpace:nowrap, but "
+        f"TEXT_EFFECT_NOWRAP {'omits' if drawn_nowrap else 'includes'} it")
+
+
+def test_the_registry_and_the_tracking_cover_the_same_effects():
+    ids = set(re.findall(r'^\s*"([a-z-]+)":\s*[A-Z]',
+                         TEXT_EFFECTS_TS[TEXT_EFFECTS_TS.index("TEXT_EFFECTS:"):
+                                         TEXT_EFFECTS_TS.index("DEFAULT_TEXT_EFFECT")],
+                         re.M))
+    assert ids, "could not parse TEXT_EFFECTS"
+    assert ids == set(_declared_map("TEXT_EFFECT_TRACKING")), (
+        "an effect is registered but has no tracking declared (or the other "
+        "way round) -- it would be fitted with the wrong metrics")

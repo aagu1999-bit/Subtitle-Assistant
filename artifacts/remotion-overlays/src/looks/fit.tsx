@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { cancelRender } from "remotion";
 import { fitText, fitTextOnNLines } from "@remotion/layout-utils";
 import type { TextTransform } from "@remotion/layout-utils";
@@ -196,3 +196,74 @@ export const wrapStyle = (lines?: number): React.CSSProperties => ({
       }
     : {}),
 });
+
+/**
+ * A div whose font size fits its text in `withinWidth`.
+ *
+ * The hooks above are the right shape when a component already computes a
+ * size and threads it somewhere specific. This is for the opposite case:
+ * `bits/cards.tsx` alone draws user text at a fixed size in twelve
+ * places, inside cards of fixed width, and twelve copies of a three-line
+ * hook call is how a rule stops being followed. One element per slot.
+ *
+ * Defaults to wrapping within `maxLines`, which is what a card wants; pass
+ * maxLines={1} for a slot that must stay on one line.
+ */
+export const FitText: React.FC<{
+  readonly children?: string;
+  readonly text?: string;
+  /** The box, in px. For a card, its width MINUS its padding. */
+  readonly withinWidth: number;
+  /** The look's designed size -- never grown past. */
+  readonly maxFontSize: number;
+  readonly maxLines?: number;
+  readonly fontFamily: string;
+  readonly fontWeight?: number | string;
+  readonly minFontSize?: number;
+  readonly fontReady?: boolean;
+  readonly letterSpacing?: string;
+  readonly textTransform?: TextTransform;
+  readonly style?: React.CSSProperties;
+}> = ({
+  children,
+  text,
+  withinWidth,
+  maxFontSize,
+  maxLines = 2,
+  fontFamily,
+  fontWeight = 400,
+  minFontSize = 12,
+  fontReady = true,
+  letterSpacing,
+  textTransform,
+  style,
+}) => {
+  const value = text ?? children ?? "";
+  const args = {
+    text: value,
+    withinWidth,
+    maxFontSize,
+    fontFamily,
+    fontWeight,
+    minFontSize,
+    fontReady,
+    letterSpacing,
+    textTransform,
+  };
+  // Both hooks run unconditionally -- they are hooks, so they must.
+  const oneLine = useFittedFontSize(args);
+  const wrapped = useFittedFontSizeOnLines({ ...args, maxLines });
+  return (
+    <div
+      style={{
+        fontSize: maxLines <= 1 ? oneLine : wrapped,
+        ...(maxLines <= 1
+          ? { whiteSpace: "nowrap" as const }
+          : wrapStyle(maxLines)),
+        ...style,
+      }}
+    >
+      {value}
+    </div>
+  );
+};

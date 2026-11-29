@@ -1,6 +1,7 @@
 import { TOKENS } from "../../tokens";
 import React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
+import { SAFE_X, useFittedFontSize, useFittedFontSizeOnLines, wrapStyle } from "../fit";
 
 // From ../../tokens, the one place the brand is declared on this side.
 // These were literals, so a project that set a pink highlight got pink
@@ -33,26 +34,80 @@ export const useClock = () => {
   return { frame, fps, durationInFrames };
 };
 
+/** The frame, less the safe band on each side. Was `maxWidth: 960`, which
+ *  is 24px wider than the safe area on each side, and did nothing at all
+ *  for a single unbroken token because CSS will not break one by default. */
+const TITLE_W = 1080 - SAFE_X * 2;
+
 export const GoldTitle: React.FC<{
   children: React.ReactNode;
   color?: string;
   style?: React.CSSProperties;
-}> = ({ children, color = GOLD, style }) => (
-  <div
-    style={{
-      color,
-      fontWeight: 800,
-      fontSize: 72,
-      letterSpacing: -1.2,
-      textAlign: "center",
-      lineHeight: 1.05,
-      maxWidth: 960,
-      ...style,
-    }}
-  >
-    {children}
-  </div>
-);
+  /**
+   * The plain text, for measuring.
+   *
+   * `children` cannot be measured: half of these looks pass JSX -- one
+   * span per character for the blur and scramble effects, layered copies
+   * for the glitch -- so there is no string to hand to fitText. The
+   * caller always has it, so it passes it here, and children stay
+   * whatever they were.
+   *
+   * Omit it and nothing is fitted, which is the honest default: a title
+   * with no measurable text should not be silently resized.
+   */
+  fit?: string;
+  /** A title over three lines is not a title. */
+  maxLines?: number;
+}> = ({ children, color = GOLD, style, fit, maxLines = 3 }) => {
+  // The size and family this title actually draws at. Several callers
+  // override both -- 120px for the counter, monospace for the typewriter
+  // and the two scramble effects -- and measuring in the wrong one is how
+  // a fitter reports a size that still overflows.
+  const maxFontSize =
+    typeof style?.fontSize === "number" ? style.fontSize : 72;
+  const fontFamily =
+    typeof style?.fontFamily === "string" ? style.fontFamily : FONT;
+  const letterSpacing =
+    typeof style?.letterSpacing === "number"
+      ? `${style.letterSpacing}px`
+      : typeof style?.letterSpacing === "string"
+        ? style.letterSpacing
+        : "-1.2px";
+  const args = {
+    text: fit ?? "",
+    withinWidth: TITLE_W,
+    maxFontSize,
+    fontFamily,
+    fontWeight: 800,
+    letterSpacing,
+  };
+  const oneLine = useFittedFontSize(args);
+  const wrapped = useFittedFontSizeOnLines({ ...args, maxLines });
+  // A number never wraps well, so the counter fits on one line.
+  const fitted = maxLines <= 1 ? oneLine : wrapped;
+
+  return (
+    <div
+      style={{
+        color,
+        fontWeight: 800,
+        letterSpacing: -1.2,
+        textAlign: "center",
+        lineHeight: 1.05,
+        // No clamp: wrapStyle's line clamp would CLIP a title, and losing
+        // the end of someone's words is worse than a smaller font. The
+        // maxWidth plus `overflowWrap: anywhere` is what guarantees
+        // containment; the fitting is what stops it needing six lines.
+        ...wrapStyle(),
+        maxWidth: TITLE_W,
+        ...style,
+        fontSize: fit ? fitted : maxFontSize,
+      }}
+    >
+      {children}
+    </div>
+  );
+};
 
 export type BitsTextProps = { text?: string; color?: string; duration?: number };
 export type BitsCountProps = { to?: number; color?: string; duration?: number };

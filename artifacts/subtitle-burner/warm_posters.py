@@ -17,6 +17,12 @@ is about three minutes, once. Nothing here runs on a web request.
 
 A look that fails is reported and skipped -- it keeps its sketch, which is what
 the picker showed before, so a failure here never breaks the menu.
+
+Its companion is fit_check.py, which renders the same catalogue against
+deliberately long text and checks that nothing runs off the frame. Same
+cost, same reason for being a script and not a unit test, and worth running
+in the same sitting: this one proves a look still DRAWS, that one proves it
+still FITS.
 """
 from __future__ import annotations
 

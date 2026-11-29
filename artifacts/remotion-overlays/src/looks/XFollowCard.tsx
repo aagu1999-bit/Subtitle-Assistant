@@ -33,6 +33,15 @@ export const XFollowCardLook: React.FC<Partial<Tokens> & XFollowCardProps> = (
       // real picture arrives when the app stages one.
       avatarUrl={props.avatarUrl ?? ""}
       coverUrl={props.coverUrl ?? ""}
+      // Same reason, and the sharper version of it: remocn defaults these
+      // to "Tunisia", "remocn.tn" and "January 2024", so a card given a
+      // real name but no location showed a stranger's details underneath
+      // it. "" is absent -- see the LOCAL CHANGE in the vendored MetaRow,
+      // which is what makes an empty value draw nothing at all rather
+      // than an icon with a gap after it.
+      location={props.location ?? ""}
+      website={props.website ?? ""}
+      joined={props.joined ?? ""}
     />
   );
 };

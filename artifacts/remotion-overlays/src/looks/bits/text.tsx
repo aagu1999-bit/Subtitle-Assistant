@@ -13,7 +13,7 @@ export const BlurTextLook: React.FC<BitsTextProps> = ({
   const { frame, fps } = useClock();
   return (
     <BitsStage>
-      <GoldTitle color={color} style={{ display: "flex", flexWrap: "wrap", justifyContent: "center" }}>
+      <GoldTitle color={color} fit={text} style={{ display: "flex", flexWrap: "wrap", justifyContent: "center" }}>
         {charsOf(text).map((ch, i) => {
           const t0 = i * 2;
           const p = interpolate(frame, [t0, t0 + fps * 0.4], [0, 1], {
@@ -42,7 +42,12 @@ export const CountUpLook: React.FC<BitsCountProps> = ({ to = 10000, color = GOLD
   });
   return (
     <BitsStage>
-      <GoldTitle color={color} style={{ fontSize: 120, fontVariantNumeric: "tabular-nums" }}>
+      <GoldTitle
+        color={color}
+        fit={Math.round(to).toLocaleString("en-US")}
+        maxLines={1}
+        style={{ fontSize: 120, fontVariantNumeric: "tabular-nums" }}
+      >
         {Math.round(n).toLocaleString("en-US")}
       </GoldTitle>
     </BitsStage>
@@ -59,7 +64,7 @@ export const TextTypeLook: React.FC<BitsTextProps> = ({
   const blink = Math.floor(frame / (fps * 0.4)) % 2 === 0;
   return (
     <BitsStage>
-      <GoldTitle color={color} style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 64 }}>
+      <GoldTitle color={color} fit={text} style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 64 }}>
         {text.slice(0, typed)}
         <span style={{ opacity: blink ? 1 : 0, color }}>{typed < text.length ? "|" : ""}</span>
       </GoldTitle>
@@ -74,7 +79,7 @@ export const GradientTextLook: React.FC<BitsTextProps> = ({
   const pos = (frame * 3) % 200;
   return (
     <BitsStage>
-      <GoldTitle style={{
+      <GoldTitle fit={text} style={{
         backgroundImage: `linear-gradient(90deg, ${color}, ${MINT}, ${CYAN}, ${color})`,
         backgroundSize: "220% 100%",
         backgroundPosition: `${pos - 20}% 50%`,
@@ -97,13 +102,13 @@ export const GlitchTextLook: React.FC<BitsTextProps> = ({
   return (
     <BitsStage>
       <div style={{ position: "relative" }}>
-        <GoldTitle color="#FF3B6B" style={{
+        <GoldTitle color="#FF3B6B" fit={text} style={{
           position: "absolute", left: jx - 4, top: jy, opacity: hit ? 0.85 : 0, mixBlendMode: "screen",
         }}>{text}</GoldTitle>
-        <GoldTitle color={CYAN} style={{
+        <GoldTitle color={CYAN} fit={text} style={{
           position: "absolute", left: -jx + 4, top: -jy, opacity: hit ? 0.85 : 0, mixBlendMode: "screen",
         }}>{text}</GoldTitle>
-        <GoldTitle color={color}>{text}</GoldTitle>
+        <GoldTitle color={color} fit={text}>{text}</GoldTitle>
       </div>
     </BitsStage>
   );
@@ -117,7 +122,7 @@ export const ShuffleTextLook: React.FC<BitsTextProps> = ({
   const { frame, fps } = useClock();
   return (
     <BitsStage>
-      <GoldTitle color={color} style={{ fontFamily: "ui-monospace, Menlo, monospace" }}>
+      <GoldTitle color={color} fit={text} style={{ fontFamily: "ui-monospace, Menlo, monospace" }}>
         {charsOf(text).map((ch, i) => {
           const locked = frame > i * 3 + fps * 0.35;
           if (ch === " " || locked) return <span key={i}>{ch === " " ? "\u00a0" : ch}</span>;
@@ -135,7 +140,7 @@ export const DecryptedTextLook: React.FC<BitsTextProps> = ({
   const { frame, fps } = useClock();
   return (
     <BitsStage>
-      <GoldTitle color={color} style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 64 }}>
+      <GoldTitle color={color} fit={text} style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 64 }}>
         {charsOf(text).map((ch, i) => {
           const locked = frame > fps * 0.2 + i * 4;
           if (ch === " " || locked) return <span key={i}>{ch === " " ? "\u00a0" : ch}</span>;
@@ -163,7 +168,11 @@ export const RotatingTextLook: React.FC<BitsWordsProps> = ({
   });
   return (
     <BitsStage>
-      <GoldTitle color={color} style={{ transform: `translateY(${y}px)`, opacity: op }}>
+      <GoldTitle
+        color={color}
+        fit={words.reduce((a, b) => (b.length > a.length ? b : a), "")}
+        style={{ transform: `translateY(${y}px)`, opacity: op }}
+      >
         {words[idx]}
       </GoldTitle>
     </BitsStage>
@@ -179,7 +188,7 @@ export const ShinyTextLook: React.FC<BitsTextProps> = ({
   });
   return (
     <BitsStage>
-      <GoldTitle color={color} style={{
+      <GoldTitle color={color} fit={text} style={{
         position: "relative",
         backgroundImage: `linear-gradient(110deg, ${color} 35%, #fff 50%, ${color} 65%)`,
         backgroundSize: "180% 100%",
