@@ -358,3 +358,87 @@ def test_a_caption_poster_is_written_under_its_own_engine(monkeypatch, tmp_path)
     assert written == ["captions-karaoke.still.png"], written
     assert app._look_still_path("captions", rec) != app._look_still_path(
         "remotion", {"id": "karaoke"})
+
+
+# ---- picking one ------------------------------------------------------------
+
+TL = {"canvas": "9x16", "tracks": {"main": [{"id": "m1", "in": 0, "out": 8}],
+      "overlay": [], "text": [], "music": [], "effects": []}}
+
+
+@pytest.fixture()
+def job(monkeypatch):
+    """A job with a short transcript, and no real rendering."""
+    store = {"j": {"words": [{"word": w, "start": i * 0.4, "end": i * 0.4 + 0.36}
+                             for i, w in enumerate("ship it on friday".split())]}}
+    monkeypatch.setattr(app, "jobs", store)
+    monkeypatch.setattr(app, "_remotion_status", lambda: {"ok": True, "missing": []})
+    monkeypatch.setattr(app, "_render_remotion_webm", lambda *a, **k: None)
+    monkeypatch.setattr(app, "_write_asset_meta", lambda *a, **k: None)
+    return store
+
+
+def test_a_caption_style_is_recognised_as_a_track_not_a_look():
+    """The look library matches on longest token. Without the caption check
+    running first, "/captions-karaoke" could resolve to a caption LOOK and
+    place a three-second overlay instead of a track across the clip."""
+    p = app._parse_slash_look("/captions-karaoke")
+    assert p["kind"] == "caption_track" and p["style"] == "karaoke"
+    assert app._parse_slash_look("/captions-split-flap")["style"] == "split-flap"
+
+
+def test_an_unknown_caption_style_is_not_silently_resolved():
+    assert app._parse_slash_look("/captions-nope")["kind"] == "unknown"
+
+
+def test_the_ordinary_looks_still_resolve():
+    """The caption branch must not shadow the library."""
+    p = app._parse_slash_look("/lower third")
+    assert p["kind"] == "look" and p["rec"]["id"] == "NameLowerThird"
+
+
+def test_picking_one_places_a_full_frame_overlay(job, monkeypatch):
+    monkeypatch.setattr(app, "_make_caption_track", lambda *a, **k: {
+        "asset_id": "a1", "kind": "video", "duration": 1.9,
+        "style": "karaoke", "label": "Karaoke fill", "words": 4,
+        "device": {"kind": "captions", "engine": "remotion", "style": "karaoke"}})
+    r = app._slash_co_editor_turn("/captions-karaoke", TL, {"job_id": "j"})
+    clip = r["ops"][0]["clip"]
+    assert r["ops"][0]["op"] == "add_animation"
+    assert (clip["x"], clip["y"], clip["w"], clip["h"]) == (0, 0, 1, 1), \
+        "a caption track has to cover the frame; the composition places the words"
+    assert clip["start"] == 0.0, "a track starts where the clip does"
+    assert clip["device"]["kind"] == "captions"
+
+
+def test_it_says_the_normal_captions_are_untouched(job, monkeypatch):
+    monkeypatch.setattr(app, "_make_caption_track", lambda *a, **k: {
+        "asset_id": "a1", "kind": "video", "duration": 1.9, "style": "karaoke",
+        "label": "Karaoke fill", "words": 4, "device": {"kind": "captions"}})
+    msg = app._slash_co_editor_turn("/captions-karaoke", TL, {"job_id": "j"})["message"]
+    assert "untouched" in msg.lower()
+
+
+def test_no_transcript_is_explained_rather_than_rendered(job, monkeypatch):
+    job["j"]["words"] = []
+    monkeypatch.setattr(app, "_make_caption_track",
+                        lambda *a, **k: pytest.fail("rendered without words"))
+    msg = app._slash_co_editor_turn("/captions-karaoke", TL, {"job_id": "j"})["message"]
+    assert "transcript" in msg.lower()
+
+
+def test_an_over_length_clip_is_refused_before_rendering(job, monkeypatch):
+    job["j"]["words"] = [{"word": "w", "start": i, "end": i + 0.5}
+                         for i in range(int(app.CAPTION_TRACK_MAX_SECONDS) + 60)]
+    monkeypatch.setattr(app, "_make_caption_track",
+                        lambda *a, **k: pytest.fail("started a render it cannot finish"))
+    r = app._slash_co_editor_turn("/captions-karaoke", TL, {"job_id": "j"})
+    assert r["ops"] == [] and "seconds" in r["message"].lower()
+
+
+def test_a_render_failure_is_a_message_not_a_traceback(job, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("chrome exited 1")
+    monkeypatch.setattr(app, "_make_caption_track", boom)
+    r = app._slash_co_editor_turn("/captions-karaoke", TL, {"job_id": "j"})
+    assert r["ops"] == [] and "could not be made" in r["message"]

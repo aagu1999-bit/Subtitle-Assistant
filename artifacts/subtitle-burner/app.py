@@ -26985,6 +26985,14 @@ def _parse_slash_look(prompt: str) -> dict | None:
     if not body:
         return {"kind": "menu"}
     d = body.lower()
+    # `/captions-karaoke`. Matched before the look library, because a
+    # caption track is not a look and must not be resolved to one: the
+    # library's longest-token match would happily pair "captions-karaoke"
+    # with a caption LOOK and place a three-second overlay instead.
+    if d.startswith("captions-"):
+        st = _caption_track_style(d[len("captions-"):].split()[0])
+        if st is not None:
+            return {"kind": "caption_track", "style": st["id"], "label": st["label"]}
     best, best_len, best_engine = None, -1, None
     for entry in _library_look_entries():
         rec = entry["rec"]
@@ -27011,6 +27019,49 @@ def _parse_slash_look(prompt: str) -> dict | None:
     return {"kind": "look", "engine": best_engine, "rec": best, "text": text}
 
 
+def _slash_caption_track(parsed: dict, timeline: dict,
+                         client_ctx: dict) -> dict:
+    """Render the clip's spoken words in one of remocn's 31 styles.
+
+    Says what it costs before it is worth starting and refuses what it
+    cannot finish, because this is minutes where the app's own captions are
+    instant. Everything after the render is the ordinary overlay path --
+    the same clip shape _device_overlay_clip builds for any device.
+    """
+    if not timeline:
+        return {"error": "Timeline is required"}
+    job_id = str((client_ctx or {}).get("job_id") or "")
+    words = (jobs.get(job_id) or {}).get("words") or []
+    if not words:
+        return {"ops": [], "message": (
+            "I do not have a transcript for this video yet, and an animated "
+            "caption track is built from the words. Transcribe it first.")}
+
+    try:
+        end = float(words[-1].get("end") or 0)
+    except (TypeError, ValueError):
+        end = 0.0
+    status = _caption_track_status(end)
+    if not status["ok"]:
+        return {"ops": [], "message": status["reason"]}
+
+    try:
+        info = _make_caption_track(parsed["style"], words, timeline=timeline)
+    except ValueError as e:
+        return {"ops": [], "message": str(e)}
+    except (RuntimeError, OSError) as e:
+        return {"ops": [], "message":
+                f"the caption track could not be made ({str(e)[:160]})"}
+
+    info["box"] = _remotion_overlay_box(
+        (timeline or {}).get("canvas") or "9x16", "full")
+    clip = _device_overlay_clip(info, 0.0)
+    return {"ops": [{"op": "add_animation", "clip": clip}],
+            "message": (f"Added {info['label']} captions across "
+                        f"{info['duration']:.0f}s, {info['words']} words. "
+                        f"Your normal captions are untouched.")}
+
+
 def _slash_co_editor_turn(prompt: str, timeline: dict, client_ctx: dict) -> dict | None:
     """Apply a /look without asking Gemini — exact recipe, not a paraphrase."""
     parsed = _parse_slash_look(prompt)
@@ -27031,6 +27082,8 @@ def _slash_co_editor_turn(prompt: str, timeline: dict, client_ctx: dict) -> dict
         return {"ops": [], "message": (
             f"No look named {parsed['q']!r}. Type / to browse the library."
         )}
+    if parsed["kind"] == "caption_track":
+        return _slash_caption_track(parsed, timeline, client_ctx)
     if not timeline:
         return {"error": "Timeline is required"}
     rec, engine = parsed["rec"], parsed["engine"]
