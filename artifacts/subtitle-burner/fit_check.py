@@ -45,6 +45,13 @@ it beside warm_posters.py.
     python fit_check.py              # every look with a text field
     python fit_check.py NameLowerThird LineChart
     python fit_check.py --report     # print measurements, assert nothing
+
+    # the same, from the repository root
+    python artifacts/subtitle-burner/fit_check.py
+
+Either directory works: the script's own directory goes on sys.path, so
+its `import app` resolves, and nothing it touches is relative to the
+shell's working directory.
 """
 from __future__ import annotations
 

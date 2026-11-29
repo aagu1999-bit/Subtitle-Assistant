@@ -6,11 +6,21 @@ category, so a row never resembled what the look actually rendered. This
 renders one real still per Remotion composition into .look-posters/ (gitignored
 -- these are build artifacts), and app.py serves them in place of the sketches.
 
-Run it after a deploy, or whenever a composition changes:
+Run it after a deploy, or whenever a composition changes. From this
+directory, or from anywhere if you give it its path -- the script's own
+directory goes on sys.path, and every path app.py builds is relative to
+__file__, not to the shell's working directory:
 
     python warm_posters.py              # only looks with no still yet
     python warm_posters.py --force      # re-render every look
     python warm_posters.py NumberCounter LineChart
+
+    # the same, from the repository root
+    python artifacts/subtitle-burner/warm_posters.py --force
+
+That second form is written down because the first one, handed over
+without saying where to run it from, is exactly how a deploy failed:
+`python: can't open file '/home/runner/workspace/warm_posters.py'`.
 
 Cost: ~30s for Remotion's first bundle, then ~4s per look. The whole catalogue
 is about three minutes, once. Nothing here runs on a web request.
