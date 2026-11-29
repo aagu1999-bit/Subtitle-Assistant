@@ -7,13 +7,26 @@ import {
 
 const charsOf = (text: string) => Array.from(text);
 
+/** How far BlurText's halo really reaches, measured rather than reasoned.
+ *  The filter is blur(14px) and 14 was the obvious answer; at 14 the long
+ *  phrase still drew to x=1016, 8px outside the safe band, because a
+ *  Gaussian blur spreads further than its radius and the per-character
+ *  flex items fill the box exactly. 24 is what measured clean. */
+const BLUR_RADIUS = 24;
+
 export const BlurTextLook: React.FC<BitsTextProps> = ({
   text = "WATCH THIS", color = GOLD,
 }) => {
   const { frame, fps } = useClock();
   return (
     <BitsStage>
-      <GoldTitle color={color} fit={text} style={{ display: "flex", flexWrap: "wrap", justifyContent: "center" }}>
+      <GoldTitle
+        color={color}
+        fit={text}
+        /* It blurs up to 14px, and a blur paints past the glyph box. */
+        bleed={BLUR_RADIUS}
+        style={{ display: "flex", flexWrap: "wrap", justifyContent: "center" }}
+      >
         {charsOf(text).map((ch, i) => {
           const t0 = i * 2;
           const p = interpolate(frame, [t0, t0 + fps * 0.4], [0, 1], {
@@ -160,10 +173,19 @@ export const RotatingTextLook: React.FC<BitsWordsProps> = ({
   const slot = durationInFrames / n;
   const idx = Math.min(n - 1, Math.floor(frame / slot));
   const local = frame - idx * slot;
-  const y = interpolate(local, [0, 10, slot - 10, slot], [40, 0, 0, -40], {
+  // The ramps were a fixed 10 and 8 frames, which CRASHED THE RENDER as
+  // soon as a slot got short enough for them to meet: six words over four
+  // seconds is a 20-frame slot, so [0, 10, slot - 10, slot] became
+  // [0, 10, 10, 20] and Remotion rejected it -- "inputRange must be
+  // strictly monotonically increasing". Six words was always reachable;
+  // the prose path capped at six too. Found by rendering it.
+  const ramp = (frames: number) => Math.max(1, Math.min(frames, slot / 3));
+  const rampY = ramp(10);
+  const rampOp = ramp(8);
+  const y = interpolate(local, [0, rampY, slot - rampY, slot], [40, 0, 0, -40], {
     extrapolateLeft: "clamp", extrapolateRight: "clamp",
   });
-  const op = interpolate(local, [0, 8, slot - 8, slot], [0, 1, 1, 0], {
+  const op = interpolate(local, [0, rampOp, slot - rampOp, slot], [0, 1, 1, 0], {
     extrapolateLeft: "clamp", extrapolateRight: "clamp",
   });
   return (

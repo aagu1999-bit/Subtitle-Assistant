@@ -110,14 +110,24 @@ def _short(n: int) -> str:
     return out or _SHORT[:limit]
 
 
-def _fill(spec: dict, shape) -> object:
-    """Worst-case value for one field spec, at the gate's own cap."""
+def _fill(spec: dict, shape, small: bool = False) -> object:
+    """Worst-case value for one field spec, at the gate's own cap.
+
+    `small` builds the BASELINE instead. It has to reach numbers too, and
+    did not at first: a number field took the same value in all three
+    cases, so NumberCounter's baseline was as wide as its worst case and
+    the comparison exonerated it while it was drawing x=15..1068 -- both
+    ends outside the safe band. A check that cannot fail is worse than no
+    check, so the baseline number is now genuinely small.
+    """
     t = spec.get("type")
     if t == "text":
         return shape(int(spec.get("max") or 48))
     if t == "number":
         lo, hi = spec.get("min", 0), spec.get("max", 999)
-        n = min(hi, 999999) if not spec.get("float") else min(hi, 1)
+        if spec.get("float"):
+            return max(lo, min(hi, 1))
+        n = min(hi, 12 if small else 999999999)
         return max(lo, n)
     if t == "flag":
         return True
@@ -133,7 +143,7 @@ def _fill(spec: dict, shape) -> object:
         return [shape(n) for _ in range(int(spec.get("max_lines") or 3))]
     if t == "rows":
         cols = spec.get("cols") or {}
-        row = {k: _fill(v, shape) for k, v in cols.items()}
+        row = {k: _fill(v, shape, small) for k, v in cols.items()}
         return [dict(row) for _ in range(int(spec.get("max_rows") or 3))]
     return None
 
@@ -148,7 +158,7 @@ def cases(rec: dict) -> list[tuple[str, dict]]:
     for tag, shape in (("short", _short), ("phrase", _phrase), ("token", _token)):
         content = {}
         for name, spec in fields.items():
-            v = _fill(spec, shape)
+            v = _fill(spec, shape, small=(tag == "short"))
             if v is not None:
                 content[name] = v
         out.append((tag, content))
@@ -188,7 +198,17 @@ def outside(bb: tuple[int, int, int, int],
     return out
 
 
-def render(rec: dict, content: dict, out: Path) -> None:
+# Which frame to sample. Not one: a look can be mid-transition and draw
+# NOTHING at a given instant. RotatingText is the case that proved it --
+# six words over four seconds is a 20-frame slot, so the slot boundaries
+# land on 0, 20, 40, 60 and frame 60 is exactly the crossfade's zero.
+# Sampled there it looks blank, which is a fact about the sample and not
+# about the look. These are the same fractions _warm_look_poster uses, and
+# for the same reason.
+FRAME_FRACS = (0.62, 0.75, 0.5, 0.85, 0.35)
+
+
+def render(rec: dict, content: dict, out: Path, frac: float) -> None:
     props = app._remotion_look_props(rec, "", None, content)
     props["duration"] = rec["dur"]
     comp = rec.get("composition") or rec["id"]
@@ -196,7 +216,7 @@ def render(rec: dict, content: dict, out: Path) -> None:
     for _ in range(3):
         try:
             app._render_remotion_still(
-                comp, props, out, frame=int(rec["dur"] * 30 * 0.5))
+                comp, props, out, frame=int(rec["dur"] * 30 * frac))
             return
         except OSError as e:  # the flaky Bad address on pnpm
             last = e
@@ -223,24 +243,41 @@ def main(argv: list[str]) -> int:
           f"(x {SAFE_X}..{FRAME_W - SAFE_X}, y {SAFE_Y}..{FRAME_H - SAFE_Y}).")
     for rec in recipes:
         base: tuple[int, int, int, int] | None = None
+        # The frame the baseline found ink on, reused for the long cases:
+        # comparing two different instants of an animation would compare
+        # the animation with itself, not short text with long.
+        frac = FRAME_FRACS[0]
         for tag, content in cases(rec):
             out = outdir / f"{rec['id']}.{tag}.png"
-            try:
-                render(rec, content, out)
-            except Exception as e:  # noqa: BLE001 - report, keep going
+            tries = FRAME_FRACS if tag == "short" else (frac,)
+            bb = None
+            failed = None
+            for f in tries:
+                try:
+                    render(rec, content, out, f)
+                except Exception as e:  # noqa: BLE001 - report, keep going
+                    failed = e
+                    break
+                bb = ink(out)
+                if bb is not None:
+                    frac = f
+                    break
+            if failed is not None:
                 print(f"  !! {rec['id']:26s} {tag:6s} render failed: "
-                      f"{type(e).__name__}: {e}")
+                      f"{type(failed).__name__}: {failed}")
                 bad.append(f"{rec['id']}/{tag} (render failed)")
                 continue
-            bb = ink(out)
             if bb is None:
-                print(f"  !! {rec['id']:26s} {tag:6s} drew nothing")
+                where = ("at any of "
+                         f"{', '.join(str(f) for f in tries)} of its duration")
+                print(f"  !! {rec['id']:26s} {tag:6s} drew nothing {where}")
                 bad.append(f"{rec['id']}/{tag} (blank)")
                 continue
             if tag == "short":
                 base = bb
                 print(f"  --  {rec['id']:26s} {tag:6s} "
-                      f"x {bb[0]}..{bb[2]}  y {bb[1]}..{bb[3]}   baseline")
+                      f"x {bb[0]}..{bb[2]}  y {bb[1]}..{bb[3]}   "
+                      f"baseline at frac {frac}")
                 continue
             over = outside(bb, base)
             mark = "ok " if not over else "OUT"

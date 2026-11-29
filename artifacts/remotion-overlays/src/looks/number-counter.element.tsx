@@ -1,5 +1,6 @@
 import { TOKENS } from "../tokens";
 import {loadFont} from '@remotion/google-fonts/Inter';
+import {SAFE_X, useFittedFontSize, useFontReady} from './fit';
 import React from 'react';
 import {
 	Easing,
@@ -10,10 +11,17 @@ import {
 	type InteractiveTransformProps,
 } from 'remotion';
 
-loadFont('normal', {
+const {fontFamily, waitUntilDone} = loadFont('normal', {
 	subsets: ['latin'],
 	weights: ['800'],
 });
+
+/** `to` goes up to 999,999,999, which at the designed 150px is eleven
+ *  glyphs of tabular Inter plus whatever prefix and suffix were given.
+ *  Measured at the fixed size: the ink reached x=15..1068, so both ends
+ *  were outside the safe band and the comma groups were being cut. */
+const MAX_W = 1080 - SAFE_X * 2;
+const MAX_FONT_SIZE = 150;
 
 /**
  * What it counted to before anyone could say otherwise.
@@ -46,6 +54,24 @@ const NumberCounterInner: React.FC<
 	const target = Number.isFinite(to as number) ? (to as number) : DEFAULT_TO;
 	const current = Math.round(progress * target);
 
+	const affix = (t?: string) => t ?? '';
+	const drawn = affix(prefix) + current.toLocaleString('en-US') + affix(suffix);
+	// Measured against the FINAL string, not the current one. Fitting what
+	// is on screen this frame would resize the counter as digits are added,
+	// so it would appear to shrink while it counted up.
+	const widest =
+		affix(prefix) + target.toLocaleString('en-US') + affix(suffix);
+	const fontReady = useFontReady(waitUntilDone);
+	const fontSize = useFittedFontSize({
+		text: widest,
+		withinWidth: MAX_W,
+		maxFontSize: MAX_FONT_SIZE,
+		fontFamily,
+		fontWeight: 800,
+		letterSpacing: '-0.03em',
+		fontReady,
+	});
+
 	return (
 		<Interactive.Div
 			name="Container"
@@ -56,8 +82,8 @@ const NumberCounterInner: React.FC<
 				height: '100%',
 				alignItems: 'center',
 				justifyContent: 'center',
-				fontFamily: 'Inter',
-				fontSize: 150,
+				fontFamily,
+				fontSize,
 				fontWeight: 800,
 				color: `var(--brand, ${TOKENS.brandColor})`,
 				fontVariantNumeric: 'tabular-nums',
@@ -66,7 +92,7 @@ const NumberCounterInner: React.FC<
 				...style,
 			}}
 		>
-			{(prefix ?? '') + current.toLocaleString('en-US') + (suffix ?? '')}
+			{drawn}
 		</Interactive.Div>
 	);
 };

@@ -58,7 +58,18 @@ export const GoldTitle: React.FC<{
   fit?: string;
   /** A title over three lines is not a title. */
   maxLines?: number;
-}> = ({ children, color = GOLD, style, fit, maxLines = 3 }) => {
+  /**
+   * How far past its own glyphs this effect PAINTS, in px each side.
+   *
+   * Measured: BlurText fitted correctly and still drew 8px outside the
+   * safe band, because it animates `filter: blur(14px)` and a blur
+   * spreads the painted area well beyond the character box. Fitting
+   * cannot see that -- it measures glyphs -- so the effect declares it
+   * and the box shrinks to leave the halo room.
+   */
+  bleed?: number;
+}> = ({ children, color = GOLD, style, fit, maxLines = 3, bleed = 0 }) => {
+  const boxWidth = Math.max(1, TITLE_W - bleed * 2);
   // The size and family this title actually draws at. Several callers
   // override both -- 120px for the counter, monospace for the typewriter
   // and the two scramble effects -- and measuring in the wrong one is how
@@ -75,7 +86,7 @@ export const GoldTitle: React.FC<{
         : "-1.2px";
   const args = {
     text: fit ?? "",
-    withinWidth: TITLE_W,
+    withinWidth: boxWidth,
     maxFontSize,
     fontFamily,
     fontWeight: 800,
@@ -99,7 +110,7 @@ export const GoldTitle: React.FC<{
         // maxWidth plus `overflowWrap: anywhere` is what guarantees
         // containment; the fitting is what stops it needing six lines.
         ...wrapStyle(),
-        maxWidth: TITLE_W,
+        maxWidth: boxWidth,
         ...style,
         fontSize: fit ? fitted : maxFontSize,
       }}

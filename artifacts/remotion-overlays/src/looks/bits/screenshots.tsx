@@ -1,6 +1,12 @@
 import React from "react";
 import { AbsoluteFill, Easing, Img, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { GOLD } from "./shared";
+import { FitText, SAFE_X } from "../fit";
+
+/** Both captions were a fixed 42px/48px and ran off the frame on a long
+ *  one -- measured: ScreenshotTour drew x=4..1078, LooksLikeThis x=3..1080.
+ *  The phones below them are chrome and stay where they are. */
+const CAPTION_W = 1080 - SAFE_X * 2;
 
 export type ShotItem = { id?: string; src: string };
 
@@ -109,10 +115,16 @@ export const ScreenshotTourLook: React.FC<ShotTourProps> = ({
   });
   return (
     <AbsoluteFill style={{ background: "transparent", alignItems: "center", justifyContent: "center" }}>
-      <div style={{
-        fontFamily: "Inter, Anton, sans-serif", fontWeight: 800, fontSize: 42,
-        color: GOLD, marginBottom: 28, opacity: op, letterSpacing: -0.8,
-      }}>{caption}</div>
+      <FitText
+        withinWidth={CAPTION_W} maxFontSize={42} maxLines={2}
+        fontFamily="Inter, Anton, sans-serif" fontWeight={800}
+        letterSpacing="-0.8px"
+        style={{
+          color: GOLD, marginBottom: 28, opacity: op, textAlign: "center",
+        }}
+      >
+        {caption}
+      </FitText>
       <div style={{ transform: `translateY(${y}px) scale(${scale})`, opacity: op }}>
         <Phone>
           <ScreenBody item={shots.length ? item : undefined} variant={idx} />
@@ -135,9 +147,14 @@ export const LooksLikeThisLook: React.FC<ShotTourProps> = ({
       background: "transparent", alignItems: "center", justifyContent: "center",
       perspective: 1200, fontFamily: "Inter, Anton, sans-serif",
     }}>
-      <div style={{
-        fontWeight: 800, fontSize: 48, color: GOLD, marginBottom: 36, letterSpacing: -1,
-      }}>{caption}</div>
+      <FitText
+        withinWidth={CAPTION_W} maxFontSize={48} maxLines={2}
+        fontFamily="Inter, Anton, sans-serif" fontWeight={800}
+        letterSpacing="-1px"
+        style={{ color: GOLD, marginBottom: 36, textAlign: "center" }}
+      >
+        {caption}
+      </FitText>
       <div style={{ position: "relative", width: 900, height: 760 }}>
         {slots.map((off) => {
           const which = (idx + off + count) % count;
