@@ -97,6 +97,180 @@
     return catalog.loaded;
   }
 
+  // ---- Remotion look properties -------------------------------------------
+  //
+  // One control per field the recipe DECLARES, so a placed graphic is
+  // edited by its parts instead of re-described in prose and re-matched.
+  // The specs come from /looks/fields; the values from device.content,
+  // which is what the gate kept last time.
+  //
+  // Apply renders once, deliberately. Measured on this engine: ~25s for a
+  // short text look, ~48s for NameLowerThird, ~8 minutes for XFollowCard.
+  // Applying per keystroke would be unusable, so the button is the moment
+  // you choose to pay for it.
+
+  const _lookFieldsCache = {};
+
+  function lookFields(id) {
+    if (_lookFieldsCache[id]) return Promise.resolve(_lookFieldsCache[id]);
+    return api("/looks/fields?engine=remotion&id=" + encodeURIComponent(id))
+      .then((d) => { _lookFieldsCache[id] = d; return d; });
+  }
+
+  // "personName" / "countLabel" -> "Person name" / "Count label".
+  function fieldLabel(name) {
+    const t = String(name).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ");
+    return t.charAt(0).toUpperCase() + t.slice(1);
+  }
+
+  function fieldControl(name, spec, value) {
+    const t = spec.type;
+    const lbl = esc(fieldLabel(name));
+    if (t === "flag") {
+      return `<label class="tl-prop tl-prop-check"><input type="checkbox" data-rf="${esc(name)}"`
+        + ` data-rft="flag"${value ? " checked" : ""}> ${lbl}</label>`;
+    }
+    if (t === "number") {
+      const step = spec.float ? "0.01" : "1";
+      return `<label class="tl-prop">${lbl}<input type="number" data-rf="${esc(name)}" data-rft="number"`
+        + ` step="${step}"${spec.min != null ? ` min="${spec.min}"` : ""}`
+        + `${spec.max != null ? ` max="${spec.max}"` : ""}`
+        + ` value="${esc(value == null ? "" : value)}"></label>`;
+    }
+    if (t === "picture") {
+      // One picture. It would otherwise fall through to a plain text box,
+      // which works -- the gate takes a string either way -- but gives no
+      // clue that a subject is allowed, so it reads as a field for a URL,
+      // which is the one thing it will not accept.
+      return `<label class="tl-prop">${lbl}`
+        + `<span class="tl-prop-hint">an asset you own, or a subject to find</span>`
+        + `<input type="text" maxlength="80" data-rf="${esc(name)}" data-rft="picture"`
+        + ` value="${esc(value == null ? "" : value)}"></label>`;
+    }
+    if (t === "lines" || t === "pictures") {
+      const cap = t === "lines" ? (spec.max_lines || 3) : (spec.max_items || 3);
+      const txt = Array.isArray(value) ? value.join("\n") : "";
+      const hint = t === "pictures"
+        ? `one per line — an asset you own, or a subject to find`
+        : `one per line, up to ${cap}`;
+      return `<label class="tl-prop">${lbl}<span class="tl-prop-hint">${esc(hint)}</span>`
+        + `<textarea rows="${Math.min(6, cap + 1)}" data-rf="${esc(name)}" data-rft="${t}">${esc(txt)}</textarea></label>`;
+    }
+    if (t === "rows") {
+      // A table in a side panel, without building a spreadsheet: one row
+      // per line, columns separated by "|". Reads naturally for the
+      // shapes that actually use it -- a chart bar is "Mar | 24".
+      const cols = Object.keys(spec.cols || {});
+      const txt = (Array.isArray(value) ? value : [])
+        .map((r) => cols.map((k) => (r && r[k] != null ? r[k] : "")).join(" | ")).join("\n");
+      return `<label class="tl-prop">${lbl}`
+        + `<span class="tl-prop-hint">${esc(cols.join(" | "))} — one per line, up to ${spec.max_rows || 6}</span>`
+        + `<textarea rows="${Math.min(8, (spec.max_rows || 6) + 1)}" data-rf="${esc(name)}" data-rft="rows"`
+        + ` data-rfc="${esc(cols.join(","))}">${esc(txt)}</textarea></label>`;
+    }
+    return `<label class="tl-prop">${lbl}<input type="text" data-rf="${esc(name)}" data-rft="text"`
+      + `${spec.max ? ` maxlength="${spec.max}"` : ""} value="${esc(value == null ? "" : value)}"></label>`;
+  }
+
+  function readFields(host) {
+    const out = {};
+    host.querySelectorAll("[data-rf]").forEach((el) => {
+      const name = el.getAttribute("data-rf");
+      const t = el.getAttribute("data-rft");
+      if (t === "flag") { out[name] = el.checked; return; }
+      const raw = el.value;
+      if (t === "number") {
+        if (String(raw).trim() === "") return;
+        const n = Number(raw);
+        if (Number.isFinite(n)) out[name] = n;
+        return;
+      }
+      if (t === "lines" || t === "pictures") {
+        const list = String(raw).split("\n").map((x) => x.trim()).filter(Boolean);
+        if (list.length) out[name] = list;
+        return;
+      }
+      if (t === "rows") {
+        const cols = (el.getAttribute("data-rfc") || "").split(",").filter(Boolean);
+        const rows = String(raw).split("\n").map((line) => line.trim()).filter(Boolean)
+          .map((line) => {
+            const parts = line.split("|").map((x) => x.trim());
+            const row = {};
+            cols.forEach((k, i) => {
+              if (parts[i] === undefined || parts[i] === "") return;
+              const n = Number(parts[i]);
+              row[k] = (parts[i] !== "" && Number.isFinite(n)) ? n : parts[i];
+            });
+            return row;
+          });
+        if (rows.length) out[name] = rows;
+        return;
+      }
+      if (String(raw).trim() !== "") out[name] = raw;
+    });
+    return out;
+  }
+
+  async function renderRemotionLookProps(host, c, api_) {
+    const id = c.device.look_id;
+    host.innerHTML = `<hr class="tl-sep"><label class="tl-prop-sectlabel">🧩 ${esc(id)}</label>
+      <p class="tl-prop-hint">Reading what this look takes…</p>`;
+    let meta;
+    try {
+      meta = await lookFields(id);
+    } catch (e) {
+      host.innerHTML = `<hr class="tl-sep"><label class="tl-prop-sectlabel">🧩 ${esc(id)}</label>
+        <p class="tl-prop-hint">Could not load its fields: ${esc(e.message)}</p>`;
+      return;
+    }
+    if (!meta.editable) {
+      // The ten shaders. Saying so beats an empty form.
+      host.innerHTML = `<hr class="tl-sep"><label class="tl-prop-sectlabel">🧩 ${esc(id)}</label>
+        <p class="tl-prop-hint">A background — it draws no words, so there is nothing to type.</p>`;
+      return;
+    }
+    const content = c.device.content || {};
+    const names = Object.keys(meta.fields);
+    host.innerHTML = `<hr class="tl-sep"><label class="tl-prop-sectlabel">🧩 ${esc(id)}</label>`
+      + names.map((n) => fieldControl(n, meta.fields[n], content[n])).join("")
+      + (meta.slow
+        ? `<p class="tl-prop-hint">This one is slow to draw — give it a few minutes after Apply.</p>`
+        : "")
+      + `<button type="button" class="btn btn-secondary btn-block" data-act="lookapply">Apply changes</button>`;
+
+    host.querySelector('[data-act="lookapply"]').onclick = async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      btn.textContent = meta.slow ? "Rendering (minutes)…" : "Rendering…";
+      try {
+        const d = await post("/looks/render", {
+          look_id: id,
+          content: readFields(host),
+          start: c.start || 0,
+          job_id: api_.tl.job_id,
+          canvas: api_.tl.canvas,
+          duration: Math.max(0.8, (c.out || 0) - (c.in || 0)) || meta.duration,
+        });
+        api_.pushHistory();
+        c.asset_id = d.asset_id;
+        c.device = d.device;
+        c.in = 0;
+        c.out = d.duration;
+        await api_.reloadAssets();
+        api_.renderTimeline();
+        // Redraw from the SERVER's content, not what was typed: the gate
+        // caps and drops, and seeing the kept value is how you find out.
+        api_.renderProps();
+        api_.scheduleSave();
+        toast("Graphic updated.");
+      } catch (e) {
+        toast("Could not update: " + e.message);
+        btn.disabled = false;
+        btn.textContent = "Apply changes";
+      }
+    };
+  }
+
   function previewUrl(kind, labels, canvas) {
     const q = new URLSearchParams({ kind, labels: JSON.stringify(labels || []), canvas: canvas || "9x16" });
     const tl = T() && T().tl;
@@ -657,6 +831,14 @@
     }
     const host = wrap.querySelector("#tlDeviceProps");
     if (!host || !c.device) return;
+    // A Remotion look placed with its fields recorded. This has to come
+    // BEFORE the animation branch below, because every one of these also
+    // carries kind === "animation" -- which is exactly why all 57 of them
+    // used to offer a "Describe it" box and nothing else.
+    if (c.device.engine === "remotion" && c.device.look_id) {
+      renderRemotionLookProps(host, c, api_);
+      return;
+    }
     if (c.device.kind === "animation") {
       host.innerHTML = `<hr class="tl-sep"><label class="tl-prop-sectlabel">✨ Animation</label>
         <label class="tl-prop">Describe it<textarea rows="4" maxlength="600" data-anim-desc>${esc(c.device.description || "")}</textarea></label>

@@ -22008,7 +22008,8 @@ def _look_content(rec: dict, content) -> dict:
 
 def _remotion_look_props(rec: dict, description: str,
                          timeline: dict | None = None,
-                         content: dict | None = None) -> dict:
+                         content: dict | None = None,
+                         validated: dict | None = None) -> dict:
     """Props for a named Remotion or Hyperframes look.
 
     Both engines come through here, so this is the one function that decides
@@ -22025,7 +22026,13 @@ def _remotion_look_props(rec: dict, description: str,
     brand = look["brandColor"]
     # Declared content wins over anything guessed from the prose. A recipe
     # with no `fields` gets {} here, so every branch below is unchanged.
-    named = _look_content(rec, content)
+    #
+    # `validated` is that same dict, already through the gate. The caller
+    # passes it when it needs to KEEP the validated content -- the
+    # properties panel repopulates its fields from it -- because running
+    # the gate twice would stage every picture field twice, fetching each
+    # image again and registering a second asset for it.
+    named = _look_content(rec, content) if validated is None else dict(validated)
     # A recipe that shares a composition with others says which one it is.
     # TextEffect hosts twelve remocn animations behind one registration, so
     # without this every one of them would render the default.
@@ -22609,7 +22616,13 @@ def _make_remotion_look(rec: dict, description: str, timeline: dict | None,
                         duration: float | None, content: dict | None = None) -> dict:
     """Render a named official Element or Bits-style look onto the overlay track."""
     dur = max(0.8, min(12.0, float(duration))) if duration else rec["dur"]
-    props = _remotion_look_props(rec, description, timeline, content)
+    # Through the gate ONCE: pictures are staged here, so a second pass
+    # would fetch them again. `named` is what the user actually set, kept
+    # apart from `props` (which is tokens + content merged, and cannot be
+    # taken back apart) so the properties panel can show the real values.
+    named = _look_content(rec, content)
+    props = _remotion_look_props(rec, description, timeline, content,
+                                 validated=named)
     key = hashlib.md5(json.dumps({"c": rec["id"], "p": props, "d": dur}, sort_keys=True).encode()).hexdigest()[:16]
     src = CACHE_DIR / f"remotion_{rec['id']}_{key}.webm"
     if not (src.exists() and src.stat().st_size > 200):
@@ -22638,9 +22651,18 @@ def _make_remotion_look(rec: dict, description: str, timeline: dict | None,
     box = _remotion_overlay_box(tl.get("canvas") or "9x16", rec["place"])
     out = {"asset_id": asset_id, "kind": "video", "cached": False, "duration": round(dur, 3),
            "box": box,
+           # `look_id` and `content` are what make this clip EDITABLE. Without
+           # them the timeline only knew `kind: "animation"`, so every one of
+           # these 57 looks fell into the properties panel's prose branch and
+           # offered a "Describe it" box -- changing one word meant
+           # re-describing the whole graphic and letting the matcher guess
+           # the look again. `spec.props` cannot stand in for them: it is
+           # tokens merged with content and cannot be taken back apart.
            "device": {"kind": "animation", "engine": "remotion",
+                      "look_id": rec["id"],
                       "composition": rec.get("composition") or rec["id"],
                       "description": description,
+                      "content": named,
                       "spec": {"props": props}}}
     if rec.get("behind"):
         out["behind"] = True
@@ -22772,6 +22794,99 @@ def motion_render():
         dur, start = None, 0.0
     try:
         info = _make_animation(desc, tl, dur)
+    except (RuntimeError, OSError, ValueError) as e:
+        return jsonify({"error": str(e)[:300]}), 500
+    return jsonify({**info, "clip": _device_overlay_clip(info, start)})
+
+
+def _remotion_rec_by_id(look_id: str) -> dict | None:
+    """The Remotion recipe with this id, or None.
+
+    Not `_find_look_rec`: that one never fails. Given an unknown id it
+    invents a stub so the co-editor can say "no such look" in prose, which
+    is right there and wrong here -- a stub has no `fields`, so it would
+    render the look's defaults and silently throw the user's edits away.
+    """
+    lid = str(look_id or "").strip()
+    if not lid:
+        return None
+    return next((r for r in REMOTION_RECIPES if r["id"] == lid), None)
+
+
+@app.route("/looks/fields", methods=["GET"])
+def looks_fields():
+    """What one look lets you set, for the timeline's properties panel.
+
+    Per-look and on demand: the picker already carries 142 entries, and
+    every field spec of all 57 would ride along on a menu that only ever
+    needs one of them open at a time.
+    """
+    engine = (request.args.get("engine") or "remotion").strip().lower()
+    if engine != "remotion":
+        # Hyperframes and the talking-head ports keep their content in
+        # their own shapes. Saying so beats returning {} and letting the
+        # panel draw an empty form that silently discards what is typed.
+        return jsonify({"error": f"No field spec for engine {engine!r}"}), 400
+    rec = _remotion_rec_by_id(request.args.get("id") or "")
+    if rec is None:
+        return jsonify({"error": "Unknown look"}), 404
+    return jsonify({
+        "id": rec["id"], "engine": "remotion",
+        "fields": rec.get("fields") or {},
+        # The ten shaders declare nothing because they draw no text. The
+        # panel needs to tell that apart from a look it failed to load.
+        "editable": bool(rec.get("fields")),
+        # XFollowCard is ~8 minutes for five seconds. A panel that says so
+        # before you press Apply is the difference between slow and broken.
+        "slow": bool(rec.get("slow")),
+        "duration": rec["dur"],
+    })
+
+
+@app.route("/looks/render", methods=["POST"])
+def looks_render():
+    """Re-render one Remotion look from its FIELDS, as an overlay clip.
+
+    The piece that was missing. `/remotion/render` only ever did the orbit
+    carousel, and the one path that carried typed content was the
+    co-editor's add_animation -- which finds the look by matching prose.
+    So the only way to change a placed graphic's words was to describe it
+    again and hope the matcher landed on the same look.
+
+    Here the look is named outright and the content goes through
+    `_look_content`, the same gate the model's output goes through: a key
+    the recipe never declared is dropped, text is cut to the recipe's own
+    limit, numbers are clamped, and a picture is staged by us rather than
+    handed to <Img> as a URL. The panel is not a way around the gate.
+    """
+    data = request.get_json(force=True) or {}
+    rec = _remotion_rec_by_id(data.get("look_id") or "")
+    if rec is None:
+        return jsonify({"error": "Unknown look"}), 404
+    if not rec.get("fields"):
+        return jsonify({"error": f"{rec['id']} takes no content"}), 400
+    if not _remotion_ready():
+        missing = _remotion_status()["missing"]
+        return jsonify({"error": "Remotion cannot render here -- missing: "
+                                 + ("; ".join(missing) if missing else "unknown")}), 503
+
+    tl = dict((jobs.get(data.get("job_id") or "") or {}).get("timeline") or {})
+    if data.get("canvas"):
+        tl["canvas"] = data["canvas"]
+    try:
+        dur = data.get("duration")
+        dur = max(0.8, min(12.0, float(dur))) if dur else None
+        start = float(data.get("start") or 0)
+    except (TypeError, ValueError):
+        dur, start = None, 0.0
+
+    content = data.get("content")
+    content = content if isinstance(content, dict) else {}
+    # The prose only names the look for the asset's label; nothing is
+    # matched from it, and nothing is read out of it. The fields decide.
+    desc = str(data.get("description") or rec["words"][0])[:600]
+    try:
+        info = _make_remotion_look(rec, desc, tl, dur, content)
     except (RuntimeError, OSError, ValueError) as e:
         return jsonify({"error": str(e)[:300]}), 500
     return jsonify({**info, "clip": _device_overlay_clip(info, start)})
