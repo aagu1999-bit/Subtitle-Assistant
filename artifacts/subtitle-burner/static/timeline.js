@@ -2079,7 +2079,23 @@
           else if (faceStatus === "no_detections") faceNote = " · 0 faces found";
           else if (typeof faceHits === "number") faceNote = `, ${faceHits} face frames`;
           else if (data.stats.face_samples) faceNote = `, ${data.stats.face_samples} face samples`;
-          el.textContent = `✓ ${data.stats.speaker_count} speakers${faceNote}`;
+          // Your corrections are counted here on purpose. Honoured in
+          // silence, a correction looks exactly like one that was thrown
+          // away -- which is how this whole thing read as not sticking.
+          // The unlabelled count is the other half: words the analyser
+          // left in a gap between two different speakers, which it will
+          // not guess at, so they are yours to assign from the pill.
+          const n = Number(data.stats.speaker_count) || 0;
+          const fixed = Number(data.stats.speaker_corrections) || 0;
+          const blank = Number(data.stats.unlabelled_words) || 0;
+          const extra = [];
+          if (fixed) extra.push(`${fixed} word${fixed === 1 ? "" : "s"} you set`);
+          if (blank) extra.push(`${blank} unassigned`);
+          el.textContent = `✓ ${n} speaker${n === 1 ? "" : "s"}${faceNote}`
+            + (extra.length ? ` · ${extra.join(" · ")}` : "");
+          el.title = extra.length
+            ? "Click a speaker pill in the transcript to reassign a phrase."
+            : "";
           if (data.stats.faces_warning) el.title = String(data.stats.faces_warning);
           if (btn) btn.textContent = "Re-analyze";
         } else if (data.error) {

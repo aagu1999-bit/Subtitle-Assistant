@@ -13516,20 +13516,57 @@ def infer_speaker_roles(words: list) -> dict:
     return out
 
 
-def _speaker_breakdown(diar: list, roles: dict | None = None) -> list:
+def _speaker_breakdown(diar: list, roles: dict | None = None,
+                       words: list | None = None) -> list:
     """Per-speaker speech seconds + % for Ingest / Timeline cards.
 
     Labels are tied to SPEAKER_00 → Host, SPEAKER_01 → Guest, etc., so caption
     colors stay consistent across multi-interview Main clips. A confident
     question-asker replaces that guess with Interviewer / Guest.
+
+    `words` is how a hand correction reaches this card. Without it the
+    seconds come from the diarization alone, which is the thing the user
+    is overriding -- so reassigning half a clip to a second person left
+    the card still reporting one speaker, and that read as the
+    correction not sticking.
+
+    Given words, each segment's seconds are split between the speakers
+    of the words inside it, in proportion to how many words each holds.
+    A segment holding no words keeps its own label. When nothing has
+    been corrected every word inside a segment carries that segment's
+    own speaker, so the numbers are identical to not passing words at
+    all -- see test_the_seconds_are_unchanged_when_nothing_was_corrected.
     """
+    by_seg: list[list] = []
+    for w in words or []:
+        if not isinstance(w, dict) or not w.get("speaker"):
+            continue
+        try:
+            mid = (float(w.get("start", 0)) + float(w.get("end", 0))) / 2.0
+        except (TypeError, ValueError):
+            continue
+        by_seg.append([mid, str(w["speaker"])])
+
     totals: dict[str, float] = {}
     for seg in diar or []:
         spk = seg.get("speaker") or "UNKNOWN"
         try:
-            dur = max(0.0, float(seg.get("end", 0)) - float(seg.get("start", 0)))
+            a = float(seg.get("start", 0))
+            b = float(seg.get("end", 0))
+            dur = max(0.0, b - a)
         except (TypeError, ValueError):
+            a = b = 0.0
             dur = 0.0
+        held: dict[str, int] = {}
+        if dur:
+            for mid, wspk in by_seg:
+                if a <= mid <= b:
+                    held[wspk] = held.get(wspk, 0) + 1
+        if held:
+            n = sum(held.values())
+            for who, count in held.items():
+                totals[who] = totals.get(who, 0.0) + dur * count / n
+            continue
         totals[spk] = totals.get(spk, 0.0) + dur
     total = sum(totals.values()) or 1.0
     out = []
@@ -13547,13 +13584,34 @@ def _speaker_breakdown(diar: list, roles: dict | None = None) -> list:
 
 
 def assign_speakers_to_words(words: list, diarization: list) -> list:
-    """Stamp each word with the diarization speaker at its midpoint."""
+    """Stamp each word with the diarization speaker at its midpoint.
+
+    Containment is strict, so a word falling in a gap BETWEEN segments
+    got no speaker at all -- no colour, no lane, invisible to the role
+    inference, and the "words not being accounted for" the transcript
+    shows. Diarization leaves such gaps routinely: a breath, a short
+    overlap, the join between two turns.
+
+    A gap is filled only when the segments on either side name the SAME
+    speaker, because that is the only case where there is nothing to get
+    wrong -- the word is inside one person's stretch of talking and the
+    analyser merely did not draw the box around it. A gap between two
+    DIFFERENT speakers is a real turn boundary; guessing a side there
+    would put words in the wrong person's mouth, which is worse than
+    leaving them unlabelled for the user to assign by hand.
+    """
     if not words or not diarization:
         return words or []
-    segs = sorted(
-        (s for s in diarization if s.get("speaker") is not None),
-        key=lambda s: float(s.get("start", 0) or 0),
-    )
+    segs = []
+    for s in diarization:
+        if s.get("speaker") is None:
+            continue
+        try:
+            segs.append((float(s.get("start", 0) or 0),
+                         float(s.get("end", 0) or 0), s.get("speaker")))
+        except (TypeError, ValueError):
+            continue
+    segs.sort(key=lambda s: s[0])
     if not segs:
         return words
     out = []
@@ -13565,15 +13623,17 @@ def assign_speakers_to_words(words: list, diarization: list) -> list:
             out.append(nw)
             continue
         spk = None
-        for seg in segs:
-            try:
-                a = float(seg.get("start", 0))
-                b = float(seg.get("end", 0))
-            except (TypeError, ValueError):
-                continue
+        before = after = None
+        for a, b, who in segs:
             if a <= mid <= b:
-                spk = seg.get("speaker")
+                spk = who
                 break
+            if b < mid:
+                before = who          # segs are sorted, so this keeps the
+            elif after is None:       # closest one on each side
+                after = who
+        if spk is None and before is not None and before == after:
+            spk = before
         if spk:
             nw["speaker"] = spk
         out.append(nw)
@@ -13748,6 +13808,23 @@ def _next_speaker_label(existing) -> str:
     return f"SPEAKER_{n:02d}"
 
 
+def _spoken_with_fixes(job_id: str, diar: list) -> list:
+    """This job's words, stamped from *diar*, with hand corrections on top.
+
+    Every read-only view of who said what goes through here. It used to
+    call assign_speakers_to_words directly, which rebuilds the
+    analyser's answer and so discarded the user's corrections: the
+    transcript pill changed and the speaker count, the roles and the
+    colours did not. Returns copies -- the caller is reading, not
+    restamping the job.
+    """
+    job = jobs.get(job_id) or {}
+    spoken = [dict(w) for w in (job.get("words") or []) if isinstance(w, dict)]
+    spoken = assign_speakers_to_words(spoken, diar)
+    _apply_speaker_fixes(spoken, _load_speaker_fixes(job_id))
+    return spoken
+
+
 def _stamp_job_speakers(job_id: str, diarization: list | None = None) -> int:
     """Persist speaker labels onto the job's words. Returns # words stamped."""
     job = jobs.get(job_id)
@@ -13799,10 +13876,17 @@ def reframe_status(job_id: str):
                 data = json.loads(cache_path.read_text(encoding="utf-8"))
                 stats = dict(data.get("stats") or {})
                 diar = data.get("diarization") or []
-                spoken = assign_speakers_to_words(list(job.get("words") or []), diar)
+                spoken = _spoken_with_fixes(job_id, diar)
                 roles = infer_speaker_roles(spoken)
                 stats["speaker_roles"] = roles
-                breakdown = _speaker_breakdown(diar, roles)
+                # Say so. A correction the card silently honours is
+                # indistinguishable from one it ignored, which is how this
+                # looked like it was not sticking in the first place.
+                stats["speaker_corrections"] = len(
+                    _load_speaker_fixes(job_id))
+                stats["unlabelled_words"] = sum(
+                    1 for w in spoken if not w.get("speaker"))
+                breakdown = _speaker_breakdown(diar, roles, words=spoken)
                 if breakdown:
                     stats["speaker_breakdown"] = breakdown
                     stats["speakers"] = [s["id"] for s in breakdown]
