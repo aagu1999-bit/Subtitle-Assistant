@@ -3589,6 +3589,10 @@
     let ovBadge = (c.ken_burns && c.ken_burns.enabled) ? " 🔍" : "";
     if (track === "main" && c.cutaway) ovBadge = " ✂" + ovBadge;
     if (c.behind) ovBadge += " 👤";
+    // A split-screen reframe replaces the clip's PICTURE at render. It used
+    // to show nowhere at all, so the first you saw of it was the finished
+    // file. It earns a badge more than Ken Burns does.
+    if (track === "main" && willReframe(c)) ovBadge = " ⬓" + ovBadge;
     if (c.device && c.device.kind === "animation") {
       return `✨ ${String(c.device.description || "animation").slice(0, 40)}${ovBadge}`;
     }
@@ -3700,6 +3704,10 @@
       const cin = c.in || 0, cout = c.out != null ? c.out : cin;
       lines.push(`Trim: ${fmtTime(cin)} – ${fmtTime(cout)} (source) · ${fmtTime(clipDuration(c))} on timeline`);
       const fx = [];
+      if (willReframe(c)) {
+        const ref = c.reframe || (tl.style || {}).reframe || {};
+        fx.push(`Split-screen reframe (${ref.top_panel || "active"} / ${ref.bottom_panel || "full"})`);
+      }
       if (c.punch_zoom && c.punch_zoom.enabled) fx.push(`Punch zoom (${c.punch_zoom.intensity || "med"})`);
       if (c.ken_burns && c.ken_burns.enabled) fx.push(`Ken Burns (${c.ken_burns.direction || "in"}, ${c.ken_burns.intensity || "med"})`);
       if (c.split && c.split.enabled) fx.push("Split-screen");
@@ -7725,6 +7733,47 @@
   }
 
   // ---- Render ----
+
+  /** Will this clip's PICTURE be replaced by a split-screen reframe?
+   *
+   *  Mirrors the renderer: the clip decides, and only falls back to the
+   *  pack when the clip was never asked. One helper, because the badge,
+   *  the tooltip and the pre-render summary disagreeing would be the
+   *  same bug again in three places.
+   */
+  function willReframe(c) {
+    if (!c) return false;
+    const own = (c.reframe || {}).enabled;
+    if (own != null) return !!own;
+    return !!(((tl || {}).style || {}).reframe || {}).enabled;
+  }
+
+  /** Plain words for everything that will change the picture.
+   *
+   *  Generated from the clips, never hand-written, so an effect added
+   *  later cannot quietly stay out of it -- which is exactly how a
+   *  split-screen reframe reached a finished video unannounced.
+   */
+  function renderWillDo() {
+    const main = ((tl || {}).tracks || {}).main || [];
+    const n = (f) => main.filter(f).length;
+    const of = (k) => `${k} clip${k === 1 ? "" : "s"}`;
+    const out = [];
+    const rf = n(willReframe);
+    if (rf) out.push(`split-screen reframe on ${of(rf)}`);
+    const pz = n((c) => c.punch_zoom && c.punch_zoom.enabled);
+    if (pz) out.push(`punch zoom on ${of(pz)}`);
+    const kb = n((c) => c.ken_burns && c.ken_burns.enabled);
+    if (kb) out.push(`Ken Burns on ${of(kb)}`);
+    const cg = n((c) => (((c.color || c.color_grade || {}).preset) || "none") !== "none");
+    if (cg) out.push(`colour grade on ${of(cg)}`);
+    const caps = n((c) => c.burn_captions !== false && c.source_job_id);
+    if (caps) out.push(`burn captions into ${of(caps)}`);
+    const cuts = main.reduce((a, c) => a + ((c.cuts || []).length), 0);
+    if (cuts) out.push(`remove ${cuts} cut${cuts === 1 ? "" : "s"}`);
+    return out;
+  }
+
   async function renderTimelineVideo(review) {
     const isReview = review === true;
     if (!tl || !tl.tracks.main.length) {
@@ -7735,7 +7784,12 @@
     const reviewBtn = $("tlReviewBtn");
     if (btn) btn.disabled = true;
     if (reviewBtn) reviewBtn.disabled = true;
-    setRenderStatus(isReview ? "Review queued…" : "Queued…");
+    // Say what is about to happen to the picture, in the same breath as
+    // "queued". Set separately it would be overwritten on the next line
+    // and nobody would ever read it.
+    const willDo = renderWillDo();
+    setRenderStatus((isReview ? "Review queued…" : "Queued…")
+      + (willDo.length ? " Render will: " + willDo.join(", ") + "." : ""));
     try {
       // Caption look wins: refresh Timeline style from it before baking ASS.
       pullCaptionLookOntoTimeline(null, { quiet: true });

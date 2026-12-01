@@ -18474,8 +18474,23 @@ def _tl_plan_segments(tl: dict, style: dict, build_reframe: bool = True) -> list
         if not src:
             raise RuntimeError(f"Main clip {i + 1}: source video is no longer available.")
 
-        # Apply reframe if enabled in style
-        if style.get("reframe", {}).get("enabled"):
+        # Apply reframe -- THE CLIP decides, the pack only suggests.
+        #
+        # This read the pack alone, so every clip was reframed together and
+        # the inspector's "Enable on this clip" checkbox wrote `c.reframe`
+        # that nothing ever read. One pack ships `reframe.enabled` (Podcast
+        # / Interview 9:16) and `compute_reframe_plan` makes every segment
+        # `mode: "split"`, so choosing a CAPTION look silently swapped the
+        # source for a two-panel split screen -- first visible in the
+        # finished file, with a dead switch beside it.
+        #
+        # `None` means the clip was never asked, so the pack still decides
+        # and existing projects render exactly as before. `False` is an
+        # answer, and is now obeyed.
+        want = (c.get("reframe") or {}).get("enabled")
+        if want is None:
+            want = style.get("reframe", {}).get("enabled")
+        if want:
             source_job_id = c.get("source_job_id")
             if source_job_id:
                 cache_path = UPLOAD_DIR / f"{source_job_id}_reframe.json"
