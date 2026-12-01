@@ -26330,6 +26330,59 @@ def retelling_apply():
     })
 
 
+@app.route("/edit-preview", methods=["POST"])
+def edit_preview():
+    """A few real frames of what this pack would do, before building it.
+
+    Same body as /edit-plan, plus `limit`. The difference is that this one
+    draws: the actual frame from the footage at the moment a graphic would
+    land, with that graphic's still over it, carrying the words the planner
+    chose. The point is to be able to answer "do you want it to look like
+    this?" before an edit exists, instead of after a render.
+    """
+    data = request.get_json(force=True) or {}
+    job_id = data.get("job_id") or data.get("source_job_id")
+    if not job_id or job_id not in jobs:
+        return jsonify({"error": "Unknown job"}), 404
+    words = jobs[job_id].get("words") or []
+    if not words:
+        return jsonify({"error": "Transcript not available"}), 400
+    pack = _resolve_style_pack(data.get("style_pack") or "default")
+    intensity = (data.get("intensity") or "med").lower()
+    if intensity not in edit_engine.DENSITY:
+        intensity = "med"
+    try:
+        t_in = max(0.0, float(data.get("start_time", 0) or 0))
+        t_out = float(data.get("end_time") or words[-1].get("end") or 0)
+        limit = int(data.get("limit") or PREVIEW_STRIP_MAX)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Bad start_time / end_time / limit"}), 400
+    if t_out <= t_in:
+        return jsonify({"error": "end must be after start"}), 400
+    limit = max(1, min(PREVIEW_STRIP_MAX, limit))
+    try:
+        strip = _edit_preview_strip(job_id, t_in, t_out, pack, intensity, limit)
+    except (RuntimeError, OSError, ValueError) as e:
+        return jsonify({"error": str(e)[:300]}), 500
+    for s in strip["shots"]:
+        s["url"] = ("/edit-preview/shot?job_id=" + quote_plus(job_id)
+                    + "&n=" + quote_plus(Path(s.pop("image")).name))
+    return jsonify({"ok": True, "pack": pack.get("_id"), **strip})
+
+
+@app.route("/edit-preview/shot", methods=["GET"])
+def edit_preview_shot():
+    """One frame of a strip. Name-only, resolved inside the job's folder."""
+    job_id = request.args.get("job_id") or ""
+    name = Path(request.args.get("n") or "").name
+    if not job_id or job_id not in jobs or not re.fullmatch(r"shot\d+\.jpg", name):
+        return jsonify({"error": "Unknown frame"}), 404
+    folder = CACHE_DIR / "edit_preview" / job_id
+    if not (folder / name).exists():
+        return jsonify({"error": "Unknown frame"}), 404
+    return send_from_directory(folder, name, mimetype="image/jpeg")
+
+
 @app.route("/edit-plan", methods=["POST"])
 def edit_plan():
     """Structure + style for a window, without touching any media (storyboard)."""
@@ -27672,6 +27725,172 @@ def _warm_look_poster(rec: dict, *, force: bool = False) -> str:
         return "ok"
     except Exception as exc:  # noqa: BLE001 - reported per look, never fatal
         return f"failed: {str(exc)[:160]}"
+
+
+# ---------------------------------------------------------------------------
+# Preview strip: what this edit will look like, before it exists
+#
+# An edit could only be judged after it was built onto the timeline, and a
+# graphic could only be judged after a full render -- 25s for a short text
+# look, 48s for a lower third, eight minutes for the follow card. So the
+# honest question "do you want it to look like this?" was never actually
+# asked, and the answer arrived as a surprise in a finished file.
+#
+# A still is ~4s. That is the whole trick: take the REAL frame from the
+# footage at the moment a graphic would land, render that graphic's still
+# with the REAL words the plan chose, and lay one over the other. Not a
+# mock-up -- the same matcher the builder uses, the same look, the same
+# text. A strip of five is about twenty seconds.
+PREVIEW_STRIP_MAX = 5
+# Mid-animation a look can be half-drawn or fully transparent. These are the
+# fractions _warm_look_poster already uses, for the same reason.
+PREVIEW_LOOK_FRACS = (0.62, 0.75, 0.5)
+
+
+def _preview_frame_at(src: Path, t: float, canvas: str, out: Path) -> bool:
+    """One frame of the footage at `t`, filled to the canvas and cropped."""
+    W, H = TIMELINE_CANVASES.get(canvas, TIMELINE_CANVASES["9x16"])
+    vf = (f"scale={W}:{H}:force_original_aspect_ratio=increase,"
+          f"crop={W}:{H}")
+    cmd = [FFMPEG, "-y", "-ss", f"{max(0.0, float(t)):.2f}", "-i", str(src),
+           "-frames:v", "1", "-vf", vf, "-q:v", "3", str(out)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0 and out.exists() and out.stat().st_size > 64
+
+
+def _preview_graphic_still(desc: str, canvas: str, out: Path) -> dict | None:
+    """The graphic this decision would place, as one transparent frame.
+
+    Goes through `_match_named_look` -- the same matcher `_make_animation`
+    uses when the edit is really built -- so the preview cannot show a
+    look the build would not choose. Only Remotion looks can be stilled
+    cheaply; anything else returns None and the strip says what it would
+    have placed instead of drawing a lie.
+    """
+    engine, rec = _match_named_look(desc)
+    if engine != "remotion" or not rec:
+        return {"engine": engine, "id": (rec or {}).get("id"), "still": None}
+    if not _remotion_ready():
+        return {"engine": engine, "id": rec["id"], "still": None}
+    props = _remotion_look_props(rec, desc, {"canvas": canvas})
+    dur = rec["dur"]
+    for frac in PREVIEW_LOOK_FRACS:
+        try:
+            _render_remotion_still(rec.get("composition") or rec["id"],
+                                   {**props, "duration": dur}, out,
+                                   frame=int(dur * 30 * frac))
+        except (RuntimeError, OSError, ValueError):
+            return {"engine": engine, "id": rec["id"], "still": None}
+        # _still_has_ink takes an opened image, not a path.
+        try:
+            from PIL import Image
+            with Image.open(out) as im:
+                drew = _still_has_ink(im)
+        except Exception:                         # noqa: BLE001
+            drew = False
+        if drew:
+            return {"engine": engine, "id": rec["id"], "still": out}
+    return {"engine": engine, "id": rec["id"], "still": None}
+
+
+def _preview_compose(frame: Path, still: Path | None, out: Path) -> bool:
+    """Lay the graphic over the frame. Every look is `place: "full"`, so
+    this is a 1:1 composite and needs no box arithmetic."""
+    try:
+        from PIL import Image
+        base = Image.open(frame).convert("RGBA")
+        if still is not None and still.exists():
+            top = Image.open(still).convert("RGBA")
+            if top.size != base.size:
+                top = top.resize(base.size, Image.LANCZOS)
+            base = Image.alpha_composite(base, top)
+        base.convert("RGB").save(out, "JPEG", quality=88)
+        return True
+    except Exception as e:                       # noqa: BLE001
+        ai_logger.info(f"[preview] compose failed: {e}")
+        return False
+
+
+def _edit_preview_strip(job_id: str, t_in: float, t_out: float, pack: dict,
+                        intensity: str = "med", limit: int = PREVIEW_STRIP_MAX,
+                        out_dir: Path | None = None) -> dict:
+    """What this pack would do to this footage, as a few real frames.
+
+    Plans with the SAME call the build uses (`_edit_plan_for`), then draws
+    only the decisions that put something on screen. The result carries the
+    planner's own reason for each one, so the strip answers "why is that
+    there?" as well as "what does it look like?".
+    """
+    src = find_video_path(job_id)
+    if not src:
+        raise RuntimeError("That job's video is no longer available.")
+    canvas = (pack or {}).get("canvas") or "9x16"
+    out_dir = out_dir or (CACHE_DIR / "edit_preview" / job_id)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    plan = _edit_plan_for(job_id, t_in, t_out, pack, intensity)
+    spans = (plan.get("structure") or {}).get("spans") or []
+
+    shots, skipped = [], []
+    for row in spans:
+        if len(shots) >= max(1, int(limit)):
+            break
+        tr = str(row.get("treatment") or "none")
+        if tr == "none":
+            continue
+        # Build the description EXACTLY as _build_ai_edit_timeline does, or
+        # the preview and the build can pick different looks.
+        if tr.startswith("look:"):
+            look = row.get("look") or {}
+            phrase = str(look.get("phrase") or tr.split(":", 1)[1].replace("-", " "))
+            text = str(look.get("text") or "").strip()
+            desc = f'{phrase} "{text}"' if text else phrase
+        elif tr.startswith("device:") or tr == "kinetic_text":
+            skipped.append({"treatment": tr, "at": row.get("start")})
+            continue
+        else:
+            # punch / clean_zoom / broll change the picture but place no
+            # overlay. Listed, not drawn -- a frame of the untouched
+            # footage pretending to be a zoom would be a lie.
+            skipped.append({"treatment": tr, "at": row.get("start")})
+            continue
+
+        at = row.get("hit")
+        at = float(at if at is not None else row.get("start") or 0.0)
+        i = len(shots)
+        frame = out_dir / f"f{i}.jpg"
+        if not _preview_frame_at(src, at, canvas, frame):
+            continue
+        got = _preview_graphic_still(desc, canvas, out_dir / f"g{i}.png")
+        shot = out_dir / f"shot{i}.jpg"
+        if not _preview_compose(frame, (got or {}).get("still"), shot):
+            continue
+        shots.append({
+            "at": round(at, 2),
+            "treatment": tr,
+            "look": (got or {}).get("id"),
+            "engine": (got or {}).get("engine"),
+            "drawn": bool((got or {}).get("still")),
+            "said": (row.get("text") or "")[:120],
+            "shows": text if tr.startswith("look:") else "",
+            "why": row.get("visual_reason") or row.get("reason") or "",
+            "role": row.get("role"),
+            "image": str(shot),
+        })
+    return {
+        "job_id": job_id, "canvas": canvas,
+        "format": (plan.get("structure") or {}).get("format"),
+        "pace": (plan.get("structure") or {}).get("pace"),
+        "shots": shots,
+        # Named rather than silently dropped: a strip that shows three
+        # graphics for an edit that also punches and cuts away is not an
+        # honest picture of the edit.
+        "also": skipped[:12],
+        "planned": sum(1 for r in spans if (r.get("treatment") or "none") != "none"),
+    }
 
 
 # What a caption style's poster says. Short enough to page in one go, long
