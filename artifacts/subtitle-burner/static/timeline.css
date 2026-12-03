@@ -975,6 +975,10 @@ body.tl-workspace-focus #tlPropsBtn { display: inline-flex; }
   justify-content: space-between;
 }
 .tl-props-empty { font-size: .85rem; padding: 20px 4px; }
+/* A correction the app refused to draw, e.g. search result card text that
+   was not in the search response. */
+.tl-prop-warn { color: #ffb86b; }
+
 .tl-prop-details {
   border: 1px solid #2a2f3a;
   border-radius: 8px;

@@ -27,6 +27,13 @@ photos if they name them.
 
 Ask in the co-editor by those names. Backgrounds sit behind the speaker.
 
+Search result card (`SerpCard`): one real Google result held over the
+footage. `/serp card "what to search"` places the top result. It is drawn
+from a SerpAPI response (`SERPAPI_API_KEY`) and from nothing else -- no key
+or no results means no card, never a made-up one. The properties panel
+picks which result and trims the title or snippet; it cannot retype them.
+Rule and logic: `artifacts/subtitle-burner/serp_card.py`.
+
 ## Hyperframes (wired now)
 
 Sidecar: `artifacts/hyperframes-overlays`. HTML + GSAP → transparent WebM.

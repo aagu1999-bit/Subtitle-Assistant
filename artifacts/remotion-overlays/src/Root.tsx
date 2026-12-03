@@ -19,6 +19,7 @@ import { CaptionTrack } from "./looks/CaptionTrack";
 import { TextEffectLook } from "./looks/TextEffect";
 import { ClaudeChatLook } from "./looks/ClaudeChat";
 import { SearchResultsLook } from "./looks/SearchResults";
+import { SerpCardLook } from "./looks/SerpCard";
 
 type DurProps = { duration?: number };
 
@@ -63,6 +64,11 @@ export const RemotionRoot: React.FC = () => (
       defaultProps={{ duration: 5 }} {...NINE_BY_SIXTEEN} />
     <Composition id="SearchResults" component={SearchResultsLook} durationInFrames={180}
       defaultProps={{ duration: 6 }} {...NINE_BY_SIXTEEN} />
+    {/* One real search result. Everything it draws comes from serp_card.py;
+        with no props it draws nothing at all, which is the correct poster
+        for a card nobody has searched for. */}
+    <Composition id="SerpCard" component={SerpCardLook} durationInFrames={105}
+      defaultProps={{ duration: 3.5 }} {...NINE_BY_SIXTEEN} />
     <Composition id="TextEffect" component={TextEffectLook} durationInFrames={90}
       defaultProps={{ duration: 3, style: "soft-blur-in", text: "Ship it" }}
       {...NINE_BY_SIXTEEN} />

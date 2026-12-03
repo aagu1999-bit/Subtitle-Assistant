@@ -46,6 +46,7 @@ import motion  # noqa: E402
 import retelling  # noqa: E402
 import qa  # noqa: E402
 import taste  # noqa: E402
+import serp_card  # noqa: E402
 
 # ---- Local env auto-load ----
 # Loads KEY=VALUE pairs from .env / .env.local in the project root so Flask
@@ -20645,6 +20646,16 @@ def _make_animation(description: str, timeline: dict | None,
         try:
             return _make_remotion_look(rec, description, timeline, duration, content)
         except Exception as e:
+            # A search result card that cannot be made is NOT handed down
+            # to motion.py. Every other look falls back to a freehand
+            # animation of its description, and for this one that would be
+            # a model drawing a search result nobody searched for.
+            if rec.get("serp"):
+                if isinstance(e, _BUG):
+                    ai_logger.exception(f"[remotion] {rec['id']} failed on a BUG: {e}")
+                if isinstance(e, RuntimeError):
+                    raise
+                raise RuntimeError(f"{type(e).__name__}: {str(e)[:200]}") from e
             _missed("remotion", e)
     if engine == "hyperframes" and rec:
         try:
@@ -20692,6 +20703,40 @@ _ORBIT_WORDS = ("orbit", "rotat", "carousel", "turntable", "trade places",
 
 REMOTION_RECIPES = (
 
+    # One real search result, drawn from a search response. `serp` routes
+    # its content through serp_card.py instead of straight to the component:
+    # the fields below are a REQUEST (what to search, which result, where a
+    # cut was wrong), never text to draw. Listed in the order the properties
+    # panel shows them.
+    {"id": "SerpCard",
+     "words": ("search result card", "serp card", "google result card",
+               "google search result", "google result", "search result"),
+     "dur": 3.5, "place": "full", "serp": True,
+     # The picker's poster only. example.com is the reserved documentation
+     # domain and this is what its page says, so the specimen is not a
+     # result anybody could mistake for a finding.
+     "preview": {"source": "Example Domain",
+                 "displayedLink": "https://example.com",
+                 "title": "Example Domain",
+                 "snippetParts": [
+                     {"t": "This domain is for use in "},
+                     {"t": "documentation examples", "b": True},
+                     {"t": " without needing permission."}]},
+     # What the model may fill. The rest are corrections a person makes
+     # to a card they can see, checked against the response either way.
+     "model_fields": ("query", "pick"),
+     "fields": {
+         "query":       {"type": "text", "max": 120,
+                         "hint": "what to search for"},
+         "pick":        {"type": "number", "min": 1, "max": 10,
+                         "hint": "which result — 1 is the top one"},
+         "title":       {"type": "text", "max": 160,
+                         "hint": "trim only — must be part of the real title"},
+         "snippet":     {"type": "text", "max": 400,
+                         "hint": "trim only — must be part of the real snippet"},
+         "highlighted": {"type": "lines", "max_lines": 4, "max": 120,
+                         "hint": "bold runs, one per line — must appear in the snippet"},
+     }},
     # From RemotionUI (github.com/riaz37/remotion-ui, MIT) -- a different
     # library from remocn. See src/vendor/remotionui/.
     {"id": "SearchResults",
@@ -21634,6 +21679,9 @@ def _look_fields_prompt() -> str:
     lines = []
     for rec in list(REMOTION_RECIPES) + list(HYPERFRAMES_RECIPES):
         fields = rec.get("fields") or {}
+        # A look may let a person correct more than the model may fill.
+        if rec.get("model_fields"):
+            fields = {k: v for k, v in fields.items() if k in rec["model_fields"]}
         if not fields:
             continue
         bits = [_field_shape(name, spec) for name, spec in fields.items()]
@@ -22132,6 +22180,12 @@ def _remotion_look_props(rec: dict, description: str,
     # the gate twice would stage every picture field twice, fetching each
     # image again and registering a second asset for it.
     named = _look_content(rec, content) if validated is None else dict(validated)
+    if rec.get("serp") and validated is None:
+        # For the search result card typed content is a request -- a query,
+        # a correction -- and never something to draw. The only way it gets
+        # props is _make_remotion_look, which resolves the request against a
+        # search response and passes the result in as `validated`.
+        named = {}
     # A recipe that shares a composition with others says which one it is.
     # TextEffect hosts twelve remocn animations behind one registration, so
     # without this every one of them would render the default.
@@ -22711,6 +22765,104 @@ def _render_remotion_still(composition: str, props: dict, out_path: Path,
         err = (lines[-1] if lines else raw.strip())[-240:]
         raise RuntimeError(err or "remotion still failed")
 
+# ---- the search result card --------------------------------------------------
+#
+# serp_card.py holds the rule and the logic. What lives here is only what
+# needs this module: the key, the cache directory, HTTP, and staging the
+# favicon where Remotion can read it.
+
+SERP_FAVICON_TYPES = {
+    "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp",
+    "image/gif": ".gif", "image/x-icon": ".ico",
+    "image/vnd.microsoft.icon": ".ico",
+}
+SERP_FAVICON_MAX_BYTES = 512_000
+
+
+def _serp_http_get(url: str, **kw):
+    import requests as _req
+    return _req.get(url, **kw)
+
+
+def _serp_stage_favicon(url: str) -> str:
+    """The result's own favicon as a file Remotion can read, or ''.
+
+    Fetched once from the address the search response gave and kept. A
+    favicon that cannot be fetched is absent: the card draws no stand-in
+    letter or globe, because that would be us deciding what a site's mark
+    looks like. SVG is refused -- it is a document, not a picture.
+    """
+    if not url:
+        return ""
+    try:
+        tag = hashlib.sha1(url.encode()).hexdigest()[:16]
+        hit = next(iter(sorted(CACHE_DIR.glob(f"serp_fav_{tag}.*"))), None)
+        if hit is None:
+            r = _serp_http_get(url, timeout=10, allow_redirects=False)
+            ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+            ext = SERP_FAVICON_TYPES.get(ctype)
+            body = r.content or b""
+            if r.status_code != 200 or not ext or not (32 < len(body) <= SERP_FAVICON_MAX_BYTES):
+                return ""
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            hit = CACHE_DIR / f"serp_fav_{tag}{ext}"
+            hit.write_bytes(body)
+        return _remotion_copy_public(hit)
+    except Exception as e:
+        ai_logger.info(f"[serp] favicon skipped: {type(e).__name__}: {e}")
+        return ""
+
+
+def _serp_query_from(description: str) -> str:
+    """The quoted phrase of `/serp card "..."`, when no query field came."""
+    m = re.search(r'[“"\']([^”"\']{2,})[”"\']', description or "")
+    return serp_card.norm_query(m.group(1)) if m else ""
+
+
+def _serp_card_resolve(request_fields: dict, description: str = "",
+                       *, refresh: bool = False) -> dict:
+    """A request (query, pick, corrections) -> what the card may draw.
+
+    Raises serp_card.SerpCardError, a RuntimeError, when there is no search
+    response behind it. Callers must let that stop the card.
+    """
+    req = request_fields if isinstance(request_fields, dict) else {}
+    query = serp_card.norm_query(req.get("query")) or _serp_query_from(description)
+    record = serp_card.fetch(query, key=_serpapi_api_key(), cache_dir=CACHE_DIR,
+                             http_get=_serp_http_get, refresh=refresh)
+    found = serp_card.resolve(record, req.get("pick") or 1, req)
+    favicon = _serp_stage_favicon(found.pop("favicon_url", ""))
+    if favicon:
+        found["card"]["favicon"] = favicon
+    return found
+
+
+@app.route("/looks/serp/search", methods=["GET"])
+def looks_serp_search():
+    """The results a query returned, so a person can choose which one.
+
+    Read-only and cached per query: choosing between results must not cost
+    a search each time. `refresh=1` asks for today's.
+    """
+    query = serp_card.norm_query(request.args.get("q"))
+    try:
+        record = serp_card.fetch(
+            query, key=_serpapi_api_key(), cache_dir=CACHE_DIR,
+            http_get=_serp_http_get,
+            refresh=request.args.get("refresh") in ("1", "true"))
+    except serp_card.SerpCardError as e:
+        return jsonify({"error": str(e)}), (400 if not query else 502)
+    return jsonify({
+        "query": record["query"], "fetched_at": record.get("fetched_at", ""),
+        "results": [{"pick": i + 1, "title": r["title"],
+                     "source": r.get("source", ""),
+                     "displayed_link": r.get("displayed_link", ""),
+                     "date": r.get("date", ""),
+                     "snippet": r.get("snippet", "")}
+                    for i, r in enumerate(record["results"])],
+    })
+
+
 def _make_remotion_look(rec: dict, description: str, timeline: dict | None,
                         duration: float | None, content: dict | None = None) -> dict:
     """Render a named official Element or Bits-style look onto the overlay track."""
@@ -22720,8 +22872,17 @@ def _make_remotion_look(rec: dict, description: str, timeline: dict | None,
     # apart from `props` (which is tokens + content merged, and cannot be
     # taken back apart) so the properties panel can show the real values.
     named = _look_content(rec, content)
+    drawn, extra = named, {}
+    if rec.get("serp"):
+        # Raises SerpCardError when there is no search response to draw
+        # from. That is the point: no response, no card.
+        found = _serp_card_resolve(named, description)
+        drawn, named = found["card"], found["content"]
+        extra = {"provenance": found["provenance"]}
+        if found["rejected"]:
+            extra["rejected"] = found["rejected"]
     props = _remotion_look_props(rec, description, timeline, content,
-                                 validated=named)
+                                 validated=drawn)
     key = hashlib.md5(json.dumps({"c": rec["id"], "p": props, "d": dur}, sort_keys=True).encode()).hexdigest()[:16]
     src = CACHE_DIR / f"remotion_{rec['id']}_{key}.webm"
     if not (src.exists() and src.stat().st_size > 200):
@@ -22762,7 +22923,8 @@ def _make_remotion_look(rec: dict, description: str, timeline: dict | None,
                       "composition": rec.get("composition") or rec["id"],
                       "description": description,
                       "content": named,
-                      "spec": {"props": props}}}
+                      "spec": {"props": props},
+                      **extra}}
     if rec.get("behind"):
         out["behind"] = True
     return out

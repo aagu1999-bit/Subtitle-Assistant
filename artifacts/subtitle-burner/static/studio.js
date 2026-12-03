@@ -126,13 +126,16 @@
   function fieldControl(name, spec, value) {
     const t = spec.type;
     const lbl = esc(fieldLabel(name));
+    // A recipe may say what a field is FOR. The search result card needs
+    // it: its fields are a query and corrections, not words to draw.
+    const tip = spec.hint ? `<span class="tl-prop-hint">${esc(spec.hint)}</span>` : "";
     if (t === "flag") {
       return `<label class="tl-prop tl-prop-check"><input type="checkbox" data-rf="${esc(name)}"`
         + ` data-rft="flag"${value ? " checked" : ""}> ${lbl}</label>`;
     }
     if (t === "number") {
       const step = spec.float ? "0.01" : "1";
-      return `<label class="tl-prop">${lbl}<input type="number" data-rf="${esc(name)}" data-rft="number"`
+      return `<label class="tl-prop">${lbl}${tip}<input type="number" data-rf="${esc(name)}" data-rft="number"`
         + ` step="${step}"${spec.min != null ? ` min="${spec.min}"` : ""}`
         + `${spec.max != null ? ` max="${spec.max}"` : ""}`
         + ` value="${esc(value == null ? "" : value)}"></label>`;
@@ -152,7 +155,7 @@
       const txt = Array.isArray(value) ? value.join("\n") : "";
       const hint = t === "pictures"
         ? `one per line — an asset you own, or a subject to find`
-        : `one per line, up to ${cap}`;
+        : (spec.hint || `one per line, up to ${cap}`);
       return `<label class="tl-prop">${lbl}<span class="tl-prop-hint">${esc(hint)}</span>`
         + `<textarea rows="${Math.min(6, cap + 1)}" data-rf="${esc(name)}" data-rft="${t}">${esc(txt)}</textarea></label>`;
     }
@@ -168,7 +171,7 @@
         + `<textarea rows="${Math.min(8, (spec.max_rows || 6) + 1)}" data-rf="${esc(name)}" data-rft="rows"`
         + ` data-rfc="${esc(cols.join(","))}">${esc(txt)}</textarea></label>`;
     }
-    return `<label class="tl-prop">${lbl}<input type="text" data-rf="${esc(name)}" data-rft="text"`
+    return `<label class="tl-prop">${lbl}${tip}<input type="text" data-rf="${esc(name)}" data-rft="text"`
       + `${spec.max ? ` maxlength="${spec.max}"` : ""} value="${esc(value == null ? "" : value)}"></label>`;
   }
 
@@ -211,6 +214,25 @@
     return out;
   }
 
+  // Where a look's content came from, when it came from somewhere: the
+  // search result card is drawn from a search response, and this line is
+  // how you check which search, which result and when.
+  function provenanceLine(dev) {
+    const pv = dev && dev.provenance;
+    if (!pv || !pv.query) return "";
+    let site = "";
+    try { site = new URL(pv.link).hostname.replace(/^www\./, ""); } catch (e) { site = ""; }
+    const when = String(pv.fetched_at || "").slice(0, 10);
+    return `<p class="tl-prop-hint">Result ${esc(pv.position || 1)} for “${esc(pv.query)}”`
+      + (site ? ` · ${esc(site)}` : "") + (when ? ` · searched ${esc(when)}` : "") + `</p>`;
+  }
+
+  function rejectedLines(dev) {
+    const list = (dev && Array.isArray(dev.rejected)) ? dev.rejected : [];
+    return list.map((r) => `<p class="tl-prop-hint tl-prop-warn">Not used — ${esc(fieldLabel(r.field))} `
+      + `“${esc(r.typed)}”: ${esc(r.why)}.</p>`).join("");
+  }
+
   async function renderRemotionLookProps(host, c, api_) {
     const id = c.device.look_id;
     host.innerHTML = `<hr class="tl-sep"><label class="tl-prop-sectlabel">🧩 ${esc(id)}</label>
@@ -232,6 +254,7 @@
     const content = c.device.content || {};
     const names = Object.keys(meta.fields);
     host.innerHTML = `<hr class="tl-sep"><label class="tl-prop-sectlabel">🧩 ${esc(id)}</label>`
+      + provenanceLine(c.device) + rejectedLines(c.device)
       + names.map((n) => fieldControl(n, meta.fields[n], content[n])).join("")
       + (meta.slow
         ? `<p class="tl-prop-hint">This one is slow to draw — give it a few minutes after Apply.</p>`
@@ -262,7 +285,9 @@
         // caps and drops, and seeing the kept value is how you find out.
         api_.renderProps();
         api_.scheduleSave();
-        toast("Graphic updated.");
+        toast((d.device.rejected || []).length
+          ? "Updated — but a correction was not in the source, so it was not used."
+          : "Graphic updated.");
       } catch (e) {
         toast("Could not update: " + e.message);
         btn.disabled = false;
