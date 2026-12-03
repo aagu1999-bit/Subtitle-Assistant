@@ -3,7 +3,6 @@ import {
   AbsoluteFill,
   Img,
   interpolate,
-  spring,
   staticFile,
   useCurrentFrame,
   useVideoConfig,
@@ -24,6 +23,10 @@ import { withTokens, type Tokens } from "../tokens";
  * they do not follow the project's brand: a result recoloured to match a
  * channel is no longer an accurate picture of a result. The only token read
  * here is how long the exit takes.
+ *
+ * No motion beyond a quick fade: the whole card comes in at once and goes
+ * out at once. It is a document being shown, and rows arriving one after
+ * another made it read as a build-up instead.
  *
  * System fonts only. A web font would be fetched while rendering, which is a
  * fault this project has already removed more than once.
@@ -50,19 +53,8 @@ const FONT = "Arial, 'Liberation Sans', Roboto, 'Helvetica Neue', sans-serif";
 
 const CLAMP = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
 
-/** 0 to 1 as a row arrives, `delay` frames after the card. */
-const useRise = (delay: number) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  return spring({ frame: frame - delay, fps, config: { damping: 200, mass: 0.7 } });
-};
-
-const Row: React.FC<{ delay: number; children: React.ReactNode }> = ({ delay, children }) => {
-  const p = useRise(delay);
-  return (
-    <div style={{ opacity: p, transform: `translateY(${(1 - p) * 18}px)` }}>{children}</div>
-  );
-};
+/** How long the card takes to fade in, in seconds. */
+const FADE_IN_S = 0.2;
 
 const srcOf = (src: string) => (/^(https?:|data:|\/)/.test(src) ? src : staticFile(src));
 
@@ -88,12 +80,11 @@ export const SerpCardLook: React.FC<Partial<Tokens> & SerpCardProps> = ({
   const u = Math.min(width, 1080) / 1080;
   const cardW = Math.min(width * 0.88, 950 * u);
 
-  const enter = spring({ frame, fps, config: { damping: 16, stiffness: 150, mass: 0.8 } });
-  const exitFrames = Math.max(1, Math.round(t.fadeOutS * fps));
-  const exit = interpolate(frame, [durationInFrames - exitFrames, durationInFrames], [0, 1], CLAMP);
-  const opacity = Math.min(1, enter * 1.4) * (1 - exit);
-  const scale = 0.94 + 0.06 * enter - 0.03 * exit;
-  const lift = (1 - enter) * 44 * u;
+  const inFrames = Math.max(1, Math.round(FADE_IN_S * fps));
+  const outFrames = Math.max(1, Math.round(t.fadeOutS * fps));
+  const opacity =
+    interpolate(frame, [0, inFrames], [0, 1], CLAMP) *
+    interpolate(frame, [durationInFrames - outFrames, durationInFrames], [1, 0], CLAMP);
 
   const parts = (snippetParts ?? []).filter((p) => p && typeof p.t === "string" && p.t);
   const hasHead = Boolean(source || displayedLink || favicon);
@@ -112,11 +103,10 @@ export const SerpCardLook: React.FC<Partial<Tokens> & SerpCardProps> = ({
           boxShadow: `0 ${28 * u}px ${80 * u}px rgba(0,0,0,0.42), 0 ${4 * u}px ${14 * u}px rgba(0,0,0,0.22)`,
           fontFamily: FONT,
           opacity,
-          transform: `translateY(${lift}px) scale(${scale})`,
         }}
       >
         {hasHead ? (
-          <Row delay={3}>
+          <div>
             <div style={{ display: "flex", alignItems: "center", gap: 26 * u, marginBottom: 20 * u }}>
               {favicon ? (
                 <div
@@ -159,10 +149,10 @@ export const SerpCardLook: React.FC<Partial<Tokens> & SerpCardProps> = ({
                 ) : null}
               </div>
             </div>
-          </Row>
+          </div>
         ) : null}
 
-        <Row delay={7}>
+        <div>
           <div
             style={{
               fontSize: 60 * u,
@@ -178,10 +168,10 @@ export const SerpCardLook: React.FC<Partial<Tokens> & SerpCardProps> = ({
           >
             {title}
           </div>
-        </Row>
+        </div>
 
         {parts.length || date ? (
-          <Row delay={11}>
+          <div>
             <div
               style={{
                 marginTop: 16 * u,
@@ -203,7 +193,7 @@ export const SerpCardLook: React.FC<Partial<Tokens> & SerpCardProps> = ({
                 ),
               )}
             </div>
-          </Row>
+          </div>
         ) : null}
       </div>
     </AbsoluteFill>

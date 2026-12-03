@@ -47,6 +47,7 @@ import retelling  # noqa: E402
 import qa  # noqa: E402
 import taste  # noqa: E402
 import serp_card  # noqa: E402
+import clip_brief  # noqa: E402
 
 # ---- Local env auto-load ----
 # Loads KEY=VALUE pairs from .env / .env.local in the project root so Flask
@@ -6880,6 +6881,10 @@ def transcribe_job(job_id: str, video_path: Path, pre_clean: bool = False):
         # tool slower, and a whole-file decode inside a co-editor turn would.
         threading.Thread(target=_warm_shot_cuts, args=(job_id,), daemon=True,
                          name=f"cuts-{job_id[:8]}").start()
+        # What is on screen, from a few frames. Its own thread so it can
+        # wait for the cuts above without holding anything else up.
+        threading.Thread(target=_warm_clip_brief, args=(job_id,), daemon=True,
+                         name=f"brief-{job_id[:8]}").start()
         if not proxy_started_early:
             threading.Thread(
                 target=build_edit_proxy, args=(job_id, video_path), daemon=True
@@ -9924,7 +9929,8 @@ def suggest_effects():
             _build_effect_suggestion_prompt(
                 # Single source, so the transcript and the cuts share a
                 # time base and no mapping is needed.
-                _format_transcript_for_llm(words, cuts=_job_shot_cuts(job_id)),
+                _transcript_with_brief(job_id, _format_transcript_for_llm(
+                    words, cuts=_job_shot_cuts(job_id))),
                 total, max_effects
             )
         )
@@ -26780,7 +26786,12 @@ def ai_edit_seed():
         ] or words
         result = _gemini_generate_clip_suggestions(
             _build_effect_suggestion_prompt(
-                _format_transcript_for_llm(win_words),
+                # The brief belongs to the source clip. A chopped child
+                # counts from zero, so its frame times are moved to match.
+                _transcript_with_brief(
+                    source_job_id, _format_transcript_for_llm(win_words),
+                    span=(t_in, t_out),
+                    shift=t_in if work_job_id != source_job_id else 0.0),
                 max(1.0, work_out - work_in if create_clip else total),
                 max_fx,
                 purpose=purpose or None,
@@ -26898,6 +26909,170 @@ def _warm_shot_cuts(job_id: str) -> None:
             ai_logger.info(f"[{job_id}] cached {len(cuts)} shot cuts for the prompt")
     except Exception as e:      # a missing cut list is a smaller problem
         ai_logger.info(f"[{job_id}] shot-cut warm skipped: {e}")
+
+
+# ---- the clip brief: what is on screen, from a few frames --------------------
+#
+# clip_brief.py holds the frame choice, the question and the gate. Here is
+# only what needs this module: the file, ffmpeg, the model call and the
+# local face detector.
+#
+# One call per clip, a handful of frames, cached beside the upload. It is
+# never computed inside an interactive turn: it is warmed after
+# transcription, and a caller that asks before the warm finishes simply
+# goes without -- the same contract as the shot cuts.
+
+CLIP_BRIEF = os.environ.get("CLIP_BRIEF", "1") != "0"
+CLIP_BRIEF_FRAME_WIDTH = 512
+_CLIP_BRIEF_LOCKS: dict = {}
+_CLIP_BRIEF_LOCKS_GUARD = threading.Lock()
+
+
+def _clip_brief_path(job_id: str) -> Path:
+    return UPLOAD_DIR / f"{job_id}_brief.json"
+
+
+def _job_clip_brief(job_id: str | None) -> dict | None:
+    """The stored brief for a source job, or None. Never computes one."""
+    if not job_id:
+        return None
+    try:
+        data = json.loads(_clip_brief_path(job_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("version") != clip_brief.VERSION:
+        return None
+    return data
+
+
+def _transcript_with_brief(job_id: str | None, transcript: str, *,
+                           span: tuple[float, float] | None = None,
+                           shift: float = 0.0) -> str:
+    """The transcript, with what is on screen in front of it when known.
+
+    With no stored brief the text is returned untouched, so a clip that has
+    never been looked at gets exactly the prompt it always got.
+
+    `job_id` is the SOURCE clip, which is what a brief is made for. When the
+    transcript is a piece of it, `span` is that piece in source seconds and
+    `shift` is where the transcript's own clock starts.
+    """
+    block = clip_brief.as_prompt_text(_job_clip_brief(job_id), span=span, shift=shift)
+    if not block:
+        return transcript
+    return f"{block}\n\nSPOKEN WORDS:\n{transcript}"
+
+
+def _make_clip_brief(job_id: str, *, force: bool = False) -> dict:
+    """Look at a few frames of a source clip and store what is in them.
+
+    Raises RuntimeError when it cannot: no video, no frames, or no model
+    that can be shown a picture.
+    """
+    with _CLIP_BRIEF_LOCKS_GUARD:
+        lock = _CLIP_BRIEF_LOCKS.setdefault(job_id, threading.Lock())
+    with lock:
+        if not force:
+            cached = _job_clip_brief(job_id)
+            if cached is not None:
+                return cached
+        if not _vision_llm_available():
+            raise RuntimeError("No model that can read pictures is configured.")
+        video_path = find_video_path(job_id)
+        if not video_path:
+            raise RuntimeError("The video for this clip is missing.")
+        duration = float(_ffprobe_duration(video_path) or 0)
+        times = clip_brief.frame_times(duration, _job_shot_cuts(job_id))
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        frames = qa.extract_keyframes(video_path, times, CACHE_DIR, f"{job_id}_brief",
+                                      ffmpeg=FFMPEG, width=CLIP_BRIEF_FRAME_WIDTH)
+        try:
+            if not frames:
+                raise RuntimeError("No frames could be read from this clip.")
+            got = [f["t"] for f in frames]
+            words = (jobs.get(job_id) or {}).get("words") or []
+            excerpt = " ".join(str(w.get("word") or "").strip() for w in words[:90])
+            raw = _gemini_vision_json(
+                clip_brief.build_prompt(got, duration=duration, transcript_excerpt=excerpt),
+                [(f["t"], Path(f["path"]).read_bytes()) for f in frames])
+            brief = clip_brief.normalize(raw, got)
+            # Faces from the detector, not the model. local_face_boxes
+            # answers [] both for "no face" and "no detector", so ask
+            # whether there is a detector before believing an empty list.
+            boxes: dict = {}
+            import importlib.util
+            if importlib.util.find_spec("mediapipe") is not None:
+                for f in frames:
+                    try:
+                        boxes[f["t"]] = qa.local_face_boxes(f["path"])
+                    except Exception as e:
+                        ai_logger.info(f"[{job_id}] brief face pass skipped a frame: {e}")
+            brief = clip_brief.merge_faces(brief, boxes)
+        finally:
+            for f in frames:
+                try:
+                    Path(f["path"]).unlink()
+                except OSError:
+                    pass
+        brief["job_id"] = job_id
+        brief["duration"] = round(duration, 2)
+        brief["made_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        _clip_brief_path(job_id).write_text(json.dumps(brief, ensure_ascii=False),
+                                            encoding="utf-8")
+        ai_logger.info(f"[{job_id}] clip brief stored from {len(got)} frames")
+        return brief
+
+
+CLIP_BRIEF_WAIT_FOR_CUTS_S = 180
+
+
+def _warm_clip_brief(job_id: str, wait_for_cuts: float | None = None) -> None:
+    """Make the brief once, off the request. Never raises.
+
+    Waits for the shot cuts first, because the brief samples the middles of
+    shots and a frame taken on a cut is a blend of two pictures. If the cuts
+    never arrive it goes ahead with evenly spaced frames instead.
+    """
+    if not CLIP_BRIEF or not _vision_llm_available():
+        return
+    if _job_clip_brief(job_id) is not None:
+        return
+    limit = CLIP_BRIEF_WAIT_FOR_CUTS_S if wait_for_cuts is None else wait_for_cuts
+    waited = 0.0
+    while waited < limit and (jobs.get(job_id) or {}).get("shot_cuts") is None:
+        if jobs.get(job_id) is None:
+            return
+        time.sleep(1.0)
+        waited += 1.0
+    try:
+        _make_clip_brief(job_id)
+    except Exception as e:      # the edit works without it, as it always has
+        ai_logger.info(f"[{job_id}] clip brief skipped: {type(e).__name__}: {e}")
+
+
+@app.route("/clip-brief/<job_id>", methods=["GET"])
+def clip_brief_get(job_id: str):
+    """The stored brief, if there is one. Costs nothing and computes nothing."""
+    if job_id not in jobs:
+        return jsonify({"error": "Unknown job"}), 404
+    brief = _job_clip_brief(job_id)
+    if brief is None:
+        return jsonify({"status": "none",
+                        "can_make": bool(_vision_llm_available())})
+    return jsonify({"status": "ready", "brief": brief})
+
+
+@app.route("/clip-brief/<job_id>", methods=["POST"])
+def clip_brief_make(job_id: str):
+    """Look at the clip now. `force` looks again even if a brief is stored."""
+    if job_id not in jobs:
+        return jsonify({"error": "Unknown job"}), 404
+    data = request.get_json(silent=True) or {}
+    try:
+        brief = _make_clip_brief(job_id, force=bool(data.get("force")))
+    except RuntimeError as e:
+        return jsonify({"error": str(e)[:300]}), 502
+    return jsonify({"status": "ready", "brief": brief})
 
 
 @app.route("/detect-shots", methods=["POST"])
