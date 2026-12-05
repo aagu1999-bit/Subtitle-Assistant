@@ -2536,23 +2536,151 @@ def _speaker_count(segments: list) -> int:
     return len({s.get("speaker") for s in (segments or []) if s.get("speaker")})
 
 
+# ---- A label is not a person ---------------------------------------------
+#
+# The count used to be the number of LABELS a pass returned, and a label is
+# cheap: a laugh, a change of mic distance or thirty seconds of someone
+# speaking over music can each earn one. The more sensitive rungs of the
+# ladder exist to hand labels out more readily, so counting labels made
+# every one of those a person -- a two-person interview came back as six.
+#
+# A speaker counts as a person when they hold a real share of the talking.
+# Anyone below both floors is a fragment, and is folded into whoever was
+# speaking around them rather than left as "Speaker 5" on four words.
+_DIARIZATION_MIN_SPEAKER_SHARE = 0.04     # of all the speech in the audio
+_DIARIZATION_MIN_SPEAKER_SECONDS = 60.0   # or a full minute, in a long one
+
+
+def _speaker_seconds(segments: list) -> dict:
+    totals: dict = {}
+    for seg in segments or []:
+        spk = seg.get("speaker")
+        if not spk:
+            continue
+        try:
+            dur = float(seg.get("end", 0)) - float(seg.get("start", 0))
+        except (TypeError, ValueError):
+            continue
+        if dur > 0:
+            totals[spk] = totals.get(spk, 0.0) + dur
+    return totals
+
+
+def _substantial_speakers(segments: list) -> list:
+    """The speakers who hold a real share, most talkative first.
+
+    Never empty while anyone spoke at all: if nobody clears the floors the
+    one who spoke most is kept, since "no speakers" is never the answer.
+    """
+    totals = _speaker_seconds(segments)
+    if not totals:
+        return []
+    whole = sum(totals.values()) or 1.0
+    ranked = sorted(totals, key=lambda k: (-totals[k], str(k)))
+    kept = [k for k in ranked
+            if totals[k] / whole >= _DIARIZATION_MIN_SPEAKER_SHARE
+            or totals[k] >= _DIARIZATION_MIN_SPEAKER_SECONDS]
+    return kept or ranked[:1]
+
+
+def _fold_minor_speakers(segments: list, keep) -> tuple:
+    """Give every fragment's segments to the kept speaker nearest in time.
+
+    Returns (segments, folded) where *folded* lists what was absorbed, for
+    the report. Nearest in time is the honest cheap rule: a fragment in
+    the middle of someone's answer is that person far more often than not.
+
+    Segments of one speaker that now touch or overlap are joined. That is
+    not tidying -- find_overlap_regions reads two live segments as two
+    people talking at once, so a fragment folded onto the stretch it sat
+    inside would otherwise be reported as that person interrupting
+    themselves, and rendered as a split screen.
+    """
+    keep = set(keep or ())
+    segs = sorted((dict(s) for s in (segments or []) if s.get("speaker")),
+                  key=lambda s: (float(s.get("start", 0)), float(s.get("end", 0))))
+    if not keep or all(s["speaker"] in keep for s in segs):
+        return segs, []
+
+    kept_idx = [i for i, s in enumerate(segs) if s["speaker"] in keep]
+    totals = _speaker_seconds(segs)
+    whole = sum(totals.values()) or 1.0
+    absorbed: dict = {}
+    import bisect
+    for i, seg in enumerate(segs):
+        if seg["speaker"] in keep:
+            continue
+        a, b = float(seg["start"]), float(seg["end"])
+        pos = bisect.bisect_left(kept_idx, i)
+        before = segs[kept_idx[pos - 1]] if pos > 0 else None
+        after = segs[kept_idx[pos]] if pos < len(kept_idx) else None
+        gap_before = max(0.0, a - float(before["end"])) if before else None
+        gap_after = max(0.0, float(after["start"]) - b) if after else None
+        if gap_after is None or (gap_before is not None
+                                 and gap_before <= gap_after):
+            owner = before["speaker"]
+        else:
+            owner = after["speaker"]
+        absorbed.setdefault(seg["speaker"], {})
+        absorbed[seg["speaker"]][owner] = \
+            absorbed[seg["speaker"]].get(owner, 0.0) + (b - a)
+        seg["speaker"] = owner
+
+    # Join what now belongs to one person and touches.
+    out: list = []
+    last_by_spk: dict = {}
+    for seg in sorted(segs, key=lambda s: (float(s["start"]), float(s["end"]))):
+        prev = last_by_spk.get(seg["speaker"])
+        if prev is not None and float(seg["start"]) <= float(prev["end"]):
+            prev["end"] = max(float(prev["end"]), float(seg["end"]))
+            continue
+        out.append(seg)
+        last_by_spk[seg["speaker"]] = seg
+    out.sort(key=lambda s: float(s["start"]))
+
+    folded = []
+    for spk in sorted(absorbed, key=lambda k: -totals.get(k, 0.0)):
+        into = max(absorbed[spk], key=absorbed[spk].get)
+        folded.append({"id": spk,
+                       "speech_sec": round(totals.get(spk, 0.0), 1),
+                       "speech_pct": round(100.0 * totals.get(spk, 0.0) / whole, 1),
+                       "into": into})
+    return out, folded
+
+
 def _choose_auto_result(passes: list) -> tuple[int, str]:
     """Pick the count to trust from the ladder's results.
 
-    Returns (index of the winning pass, "stable" | "uncertain").
+    Returns (index of the winning pass, "stable" | "uncertain" | "capped").
 
     The rule, and why: a count that survives a change of sensitivity is
     evidence; a count from a single run is a guess. So two rungs agreeing
-    IS the answer. If all of them disagree the count is simply climbing
-    with every nudge, which is over-splitting rather than discovery -- the
-    middle is the conservative pick and it is reported as uncertain rather
-    than dressed up.
+    IS the answer -- with one exception that used to decide most runs.
+
+    A pass that reached the ceiling it was given ("Up to 6") did not count
+    six people; it was STOPPED at six. Two such passes agree only about
+    where the ceiling is. That agreement was being read as proof, which is
+    how an interview between two people was reported, with confidence, as
+    six: the sensitive rungs both wanted more than six and were both cut
+    off there. A capped pass can therefore never be half of an agreement.
+
+    When nothing holds, the answer is the FIRST rung -- the model's own
+    tuning, the one it was trained and measured at -- and it is reported
+    as uncertain. It used to be the middle rung, but the rungs only ever
+    climb, so the middle is an over-split by construction; and a speaker
+    too many costs a merge per extra label to undo, while the page already
+    offers a one-click re-run at any other number.
     """
     counts = [p["speaker_count"] for p in passes]
+    capped = [bool(p.get("capped")) for p in passes]
     if len(counts) == 1:
-        return 0, "single"
+        return 0, ("capped" if capped[0] else "single")
+    if capped[0]:
+        # Even the gentlest setting ran into the limit. Nothing above it
+        # can say more than "at least this many".
+        return 0, "capped"
     for i in range(1, len(counts)):
-        if counts[i] == counts[i - 1]:
+        if counts[i] == counts[i - 1] and not capped[i] and not capped[i - 1]:
             # The EARLIER of the two agreeing rungs. Both found the same
             # number of people, so the count is not in question -- but the
             # gentler tuning carved that audio less aggressively, and its
@@ -2560,9 +2688,10 @@ def _choose_auto_result(passes: list) -> tuple[int, str]:
             return i - 1, "stable"
     # Non-adjacent agreement (e.g. 3, 4, 3) still counts as holding.
     for i, c in enumerate(counts):
-        if counts.count(c) > 1:
+        if not capped[i] and sum(1 for j, d in enumerate(counts)
+                                 if d == c and not capped[j]) > 1:
             return i, "stable"
-    return len(counts) // 2, "uncertain"
+    return 0, "uncertain"
 
 
 def diarize_audio(
@@ -2657,17 +2786,41 @@ def diarize_audio(
                 lost.append(level)
                 break
             elapsed = time.time() - t0
+            labels = _speaker_count(segs)
+            folded: list = []
+            if len(ladder) > 1:
+                # Working the count out: count the people, not the labels,
+                # and give each fragment back to whoever it was carved from.
+                # A single pass the user asked for by name is left exactly
+                # as the model returned it.
+                segs, folded = _fold_minor_speakers(
+                    segs, _substantial_speakers(segs))
             n = _speaker_count(segs)
+            ceiling = call_kwargs.get("max_speakers")
+            # Reaching the ceiling means "stopped here", not "counted this
+            # many". See _choose_auto_result.
+            capped = bool(len(ladder) > 1 and ceiling and n >= int(ceiling))
             print(f"[diarize] pass {i + 1}/{len(ladder)} '{level}': "
-                  f"{n} speaker(s) in {elapsed:.1f}s device={device} "
+                  f"{n} speaker(s)"
+                  + (f" ({labels} labels, {len(folded)} fragment(s) folded)"
+                     if folded else "")
+                  + (f" [at the ceiling of {ceiling}]" if capped else "")
+                  + f" in {elapsed:.1f}s device={device} "
                   f"model={DIARIZATION_MODEL}", flush=True)
             passes.append({
                 "sensitivity": level,
                 "speaker_count": n,
+                "labels_found": labels,
+                "folded": folded,
+                "capped": capped,
                 "seconds": round(elapsed, 1),
                 "breakdown": _speaker_breakdown(segs),
                 "_segments": segs,
             })
+            if capped:
+                # Every rung above this one splits more readily, so each
+                # would run into the same ceiling and say nothing new.
+                break
             if len(ladder) > 1 and len(passes) >= 2 and \
                     passes[-1]["speaker_count"] == passes[-2]["speaker_count"]:
                 # Two rungs agree. A third could only cost time.
@@ -2675,12 +2828,30 @@ def diarize_audio(
 
         pick, confidence = _choose_auto_result(passes)
         chosen = passes[pick]
+        if len(ladder) > 1:
+            # Number the people in the order they first speak. The model's
+            # own numbering is arbitrary and, once fragments are folded,
+            # has holes in it -- which is how the first voice in a
+            # two-person interview came to be called "Speaker 3".
+            order: dict = {}
+            for seg in chosen["_segments"]:
+                order.setdefault(seg["speaker"], f"SPEAKER_{len(order):02d}")
+            if any(k != v for k, v in order.items()):
+                for seg in chosen["_segments"]:
+                    seg["speaker"] = order[seg["speaker"]]
+                for f in chosen.get("folded") or []:
+                    f["into"] = order.get(f["into"], f["into"])
+                chosen["breakdown"] = _speaker_breakdown(chosen["_segments"])
         if isinstance(report, dict):
             report.update({
                 "mode": "auto" if len(ladder) > 1 else "fixed",
                 "confidence": confidence,
                 "chosen": {"sensitivity": chosen["sensitivity"],
                            "speaker_count": chosen["speaker_count"]},
+                # What the chosen pass folded away, so "2 people" can be
+                # read next to "4 short fragments joined to them".
+                "folded": chosen.get("folded") or [],
+                "ceiling": call_kwargs.get("max_speakers"),
                 "passes": [{k: v for k, v in p.items() if k != "_segments"}
                            for p in passes],
                 "lost_passes": lost,

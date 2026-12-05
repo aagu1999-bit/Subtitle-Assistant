@@ -2670,20 +2670,32 @@ let _reframePollTimer = null;
 // it from a verdict into evidence you can disagree with.
 function describeSpeakerDetection(det) {
   if (!det || det.mode !== "auto" || !Array.isArray(det.passes)) return "";
+  // Labels that held almost none of the talking are fragments of someone
+  // else's voice; they were joined to that person rather than counted.
+  const nFold = Array.isArray(det.folded) ? det.folded.length : 0;
+  const fold = nFold
+    ? ` · ${nFold} short fragment${nFold === 1 ? "" : "s"} joined to the nearest speaker`
+    : "";
+  // Stopped at the limit is not the same as counted. Say which it was.
+  if (det.confidence === "capped") {
+    return ` — this is your limit of ${det.ceiling}, not a count: it would ` +
+           `have gone higher. Set Speakers to Auto, or pick the real number` + fold;
+  }
   const counts = det.passes.map((p) => p.speaker_count);
-  if (det.passes.length < 2) return "";
+  if (det.passes.length < 2) return fold;
   // Plain words. "split_more found 4" is the parameter name leaking out.
   const WORDS = { normal: "normal", split: "sensitive",
                   split_more: "most sensitive", merge: "merged" };
   const others = det.passes
     .filter((p) => p.sensitivity !== (det.chosen && det.chosen.sensitivity))
-    .map((p) => `${WORDS[p.sensitivity] || p.sensitivity} found ${p.speaker_count}`)
+    .map((p) => `${WORDS[p.sensitivity] || p.sensitivity} found ` +
+                `${p.capped ? "at least " : ""}${p.speaker_count}`)
     .join(", ");
   const agreed = new Set(counts).size === 1;
-  if (agreed) return ` — held steady across ${det.passes.length} passes`;
+  if (agreed) return ` — held steady across ${det.passes.length} passes` + fold;
   const doubt = det.confidence === "uncertain"
-    ? " — the count kept climbing, so treat this as a best guess" : "";
-  return ` — ${others}${doubt}`;
+    ? " — the passes disagreed, so this is the normal pass; treat it as a best guess" : "";
+  return ` — ${others}${doubt}` + fold;
 }
 window.describeSpeakerDetection = describeSpeakerDetection;
 

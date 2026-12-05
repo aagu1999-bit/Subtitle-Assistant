@@ -5467,14 +5467,19 @@ def test_a_disagreement_runs_a_third_and_takes_what_repeats(app_mod,
 
 def test_a_count_that_keeps_climbing_is_flagged_rather_than_trusted(app_mod,
                                                                     monkeypatch):
-    """2, then 3, then 4 is not discovery -- it is over-splitting. Take the
-    middle and SAY it is a guess, rather than reporting 4 with confidence."""
+    """2, then 3, then 4 is not discovery -- it is over-splitting. Fall back
+    to the model's own tuning and SAY it is a guess, rather than reporting
+    4 with confidence.
+
+    It used to take the middle rung. The rungs only ever climb, so the
+    middle is an over-split by construction -- see test_speaker_count.py
+    for the two-person interview that came back as six."""
     stub, segs, rep = _run_auto(
         app_mod, monkeypatch, {"normal": 2, "split": 3, "split_more": 4})
     assert stub.calls == ["normal", "split", "split_more"]
     assert rep["confidence"] == "uncertain"
-    assert rep["chosen"]["speaker_count"] == 3, rep["chosen"]
-    assert {s["_from"] for s in segs} == {"split"}
+    assert rep["chosen"]["speaker_count"] == 2, rep["chosen"]
+    assert {s["_from"] for s in segs} == {"normal"}
 
 
 def test_an_exact_count_skips_the_ladder_entirely(app_mod, monkeypatch):
