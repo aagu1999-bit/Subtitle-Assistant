@@ -30,12 +30,13 @@ def client(app_mod):
 
 def test_no_look_ships_a_setting_without_words(app_mod):
     """A new field with no label and no explanation fails here, not on screen."""
-    missing = look_copy.uncovered(app_mod.REMOTION_RECIPES)
+    missing = look_copy.uncovered(
+        list(app_mod.REMOTION_RECIPES) + list(app_mod._hyperframes_recipes()))
     assert not missing, "settings nobody could read:\n  " + "\n  ".join(missing)
 
 
 def test_every_look_has_a_name_and_says_what_it_draws(app_mod):
-    for rec in app_mod.REMOTION_RECIPES:
+    for rec in list(app_mod.REMOTION_RECIPES) + list(app_mod._hyperframes_recipes()):
         title, about = look_copy.look_title(rec), look_copy.look_about(rec)
         assert title and about.endswith("."), rec["id"]
         if re.search(r"[a-z][A-Z]", rec["id"]):
@@ -45,7 +46,9 @@ def test_every_look_has_a_name_and_says_what_it_draws(app_mod):
 
 def test_copy_never_names_a_field_the_look_does_not_have(app_mod):
     """Copy for a field that was renamed away is copy for nothing."""
-    by_id = {r["id"]: r for r in app_mod.REMOTION_RECIPES}
+    by_id = {r["id"]: r for r in
+             list(app_mod.REMOTION_RECIPES) + list(app_mod._hyperframes_recipes())
+             + list(app_mod._effects_wired())}
     for look_id, copy in look_copy.LOOKS.items():
         assert look_id in by_id, f"copy for a look that does not exist: {look_id}"
         fields = by_id[look_id].get("fields") or {}

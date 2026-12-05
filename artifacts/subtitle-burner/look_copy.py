@@ -59,6 +59,12 @@ FIELDS: dict[str, dict] = {
                  "item": "message"},
     "photos": {"label": "Photos", "hint": PICTURE_HINT, "item": "photo"},
     "items": {"label": "Screenshots", "hint": PICTURE_HINT, "item": "screenshot"},
+    "role": {"label": "Role", "hint": "The smaller line under the name."},
+    "followers": {"label": "Followers",
+                  "hint": "Drawn exactly as typed — 47.5K followers. Empty "
+                          "draws no count."},
+    "body": {"label": "Body", "hint": "The main text."},
+    "label": {"label": "Label", "hint": "The handwritten word beside the shape."},
 }
 
 # ---- copy per look ------------------------------------------------------------
@@ -291,6 +297,198 @@ LOOKS: dict[str, dict] = {
                  "about": "Your words on a card with a holographic sheen."},
 }
 
+# ---- the Hyperframes graphics -------------------------------------------------
+#
+# Their content used to be the registry's sample ("Dr. Maya Chen"), fixed in
+# the HTML. hyperframes_slots.py is what lets them take words; this is the
+# words about them.
+
+_LOWER_THIRD = "A name and a role, low on the screen. Leave one empty and only the other is drawn."
+_COUNT = "Drawn exactly as typed — 1.2K. Empty draws nothing."
+
+LOOKS.update({
+    "HyperTitle": {"title": "Title", "about": "A big title in the middle of the frame."},
+    "LowerThirdBild": {
+        "title": "News lower third",
+        "about": "A bold two-line strap across the bottom, tabloid style.",
+        "fields": {
+            "headline": {"label": "Headline", "hint": "The big line, usually in capitals."},
+            "subline": {"label": "Second line", "hint": "The smaller line under it."},
+        },
+    },
+    "LtKickerName": {
+        "title": "Lower third: label and name",
+        "about": "A small label above a name, low on the screen.",
+        "fields": {
+            "kicker": {"label": "Small label",
+                       "hint": "The short line above the name, like Episode 12."},
+            "name": {"hint": "The big line."},
+        },
+    },
+    "NewsTicker": {
+        "title": "News ticker",
+        "about": "A headline with a scrolling row of short lines under it, "
+                 "like a news channel.",
+        "more_label": "Small print",
+        "fields": {
+            "headline": {"label": "Headline", "hint": "The big line."},
+            "items": {"label": "Ticker lines",
+                      "hint": "Short lines that scroll past under the headline.",
+                      "item": "line"},
+            "label": {"label": "Tag",
+                      "hint": "The coloured tag beside the ticker, like Breaking.",
+                      "more": True},
+            "desk": {"label": "Desk name",
+                     "hint": "Small text beside the Live dot, like Global Desk. "
+                             "Empty draws none.", "more": True},
+            "time": {"label": "Clock", "hint": "Drawn as typed, like 09:41 UTC. "
+                                               "Empty draws none.", "more": True},
+        },
+    },
+    "YtLowerThird": {
+        "title": "YouTube channel tag",
+        "about": "Your channel name with a Subscribe button that gets clicked.",
+        "fields": {
+            "channel": {"label": "Channel name", "hint": "The bold line."},
+            "subscribers": {"label": "Subscribers",
+                            "hint": "Drawn exactly as typed — 82.2K subscribers. "
+                                    "Empty draws no count."},
+        },
+    },
+    "InstagramFollow": {
+        "title": "Instagram follow card",
+        "about": "A profile with a Follow button that gets tapped.",
+    },
+    "TiktokFollow": {
+        "title": "TikTok follow card",
+        "about": "A profile with a Follow button that gets tapped.",
+    },
+    "XPost": {
+        "title": "X post",
+        "about": "One post in the style of X. Counts you leave empty are not drawn.",
+        "more_label": "Time and counts",
+        "fields": {
+            "name": {"hint": "The bold name on the post."},
+            "body": {"label": "Post", "hint": "What the post says."},
+            "time": {"label": "Time and date",
+                     "hint": "Drawn as typed, like 1:10 PM · Apr 7, 2026.", "more": True},
+            "replies": {"label": "Replies", "hint": _COUNT, "more": True},
+            "reposts": {"label": "Reposts", "hint": _COUNT, "more": True},
+            "likes": {"label": "Likes", "hint": _COUNT, "more": True},
+            "views": {"label": "Views", "hint": _COUNT, "more": True},
+        },
+    },
+    "RedditPost": {
+        "title": "Reddit post",
+        "about": "One post in the style of Reddit.",
+        "more_label": "Author and votes",
+        "fields": {
+            "subreddit": {"label": "Subreddit", "hint": "Like r/newjersey."},
+            "title": {"label": "Post title", "hint": "The big line."},
+            "body": {"label": "Post text", "hint": "The paragraph under the title. Optional."},
+            "author": {"label": "Author line",
+                       "hint": "Drawn as typed, like u/someone · 3h.", "more": True},
+            "votes": {"label": "Votes", "hint": _COUNT, "more": True},
+        },
+    },
+    "SpotifyCard": {
+        "title": "Spotify card",
+        "about": "A now-playing card with a track and an artist.",
+        "fields": {
+            "track": {"label": "Track", "hint": "The big line."},
+            "artist": {"label": "Artist", "hint": "The smaller line under it."},
+        },
+    },
+    "MacosNotification": {
+        "title": "Mac notification",
+        "about": "A notification banner that slides in at the top right.",
+        "fields": {
+            "app": {"label": "App name", "hint": "The small name at the top of the banner."},
+            "title": {"label": "Title", "hint": "The bold line."},
+            "body": {"label": "Message", "hint": "The text under the title. Optional."},
+        },
+    },
+    "YtCommentCard": {
+        "title": "YouTube comments",
+        "about": "One to three comments that type themselves on screen.",
+        "fields": {
+            "comments": {
+                "label": "Comments", "hint": "They appear in this order.",
+                "item": "comment",
+                "cols": {
+                    "username": {"label": "Who", "hint": "Their @name."},
+                    "text": {"label": "Comment", "hint": "What they wrote."},
+                    "time": {"label": "When", "hint": "Drawn as typed, like 2 days ago."},
+                    "likes": {"label": "Likes", "hint": "A whole number."},
+                },
+            },
+        },
+    },
+    "CamcorderHud": {
+        "title": "Camcorder overlay",
+        "about": "A home-video look: REC light, a running counter and a date stamp.",
+        "fields": {
+            "date": {"label": "Date stamp",
+                     "hint": "Bottom corner, drawn as typed — DEC 05 2026. "
+                             "Empty draws none."},
+            "mode": {"label": "Mode text",
+                     "hint": "Small text by the counter, like SP · 16:9. Empty draws none."},
+        },
+    },
+    "HwTitle": {"title": "Handwritten title",
+                "about": "Your words in chalk handwriting, appearing word by word."},
+    "HwWriteTitle": {"title": "Handwritten title, written on",
+                     "about": "Your words written on stroke by stroke, as if by a pen."},
+    "HwTextCloud": {"title": "Handwritten speech bubble",
+                    "about": "Your words inside a hand-drawn speech bubble."},
+    "HwPathText": {"title": "Handwriting along a curve",
+                   "about": "Your words written along a wavy line across the frame."},
+    "HwBoxLabel": {"title": "Hand-drawn box with a label",
+                   "about": "A hand-drawn box around something, with a word above it."},
+    "HwCalloutCircle": {"title": "Hand-drawn circle with a label",
+                        "about": "A hand-drawn circle around something, with a word beside it."},
+    "HwArrow": {"title": "Hand-drawn arrow",
+                "about": "A hand-drawn arrow. It has no words, so there is nothing to type."},
+})
+
+# The talking-head effects. Each is a ready-made scene with one thing to
+# type, and several are drawn BEHIND the speaker -- worth saying, because
+# from a list of field names nobody could tell.
+LOOKS.update({
+    "backdrop-word": {
+        "title": "Giant word behind you",
+        "about": "One huge word that rises up behind you.",
+        "fields": {"text": {"label": "Word", "hint": "One or two short words work best. Drawn in "
+                            "capitals. Left empty, it says WATCH THIS."}}},
+    "spotlight": {
+        "title": "Spotlight",
+        "about": "The frame goes dark around you, like the lights going down. A word above you is optional.",
+        "fields": {"text": {"label": "Word", "hint": "Drawn in capitals above you. Left empty, "
+                            "only the dimming is drawn."}}},
+    "reject-stamp": {
+        "title": "Reject stamp",
+        "about": "A red stamp slams onto the middle of the screen.",
+        "fields": {"text": {"label": "Stamp word", "hint": "Up to 16 letters, drawn in capitals. "
+                            "Left empty, it says REJECT."}}},
+    "comment-box": {
+        "title": "Comment box",
+        "about": "A comment that types itself out at the bottom of the screen, then gets a heart.",
+        "fields": {"text": {"label": "Comment", "hint": "What the comment says. Left empty, it says nice."}}},
+    "huge-strike": {
+        "title": "Struck-through word",
+        "about": "A huge word behind you with a red line drawn through it.",
+        "fields": {"text": {"label": "Word", "hint": "Drawn in capitals. Left empty, it says NO."}}},
+    "todo": {
+        "title": "Checklist",
+        "about": "A card behind you with up to three lines, each ticked off in turn.",
+        "fields": {"items": {"label": "Lines", "item": "line",
+                             "hint": "Up to three short lines. Left empty, it says One, Two, Three."}}},
+    "orbit": {"title": "Photos orbiting your head",
+              "about": "Photos circle around your head. It has no words, so there is nothing to type."},
+    "lean-in": {"title": "Lean in",
+                "about": "A quick push-in on you. It has no words, so there is nothing to type."},
+})
+
 _CAMEL = re.compile(r"([a-z0-9])([A-Z])")
 
 
@@ -309,9 +507,11 @@ def look_title(rec: dict) -> str:
     if copy.get("title"):
         return copy["title"]
     words = _spaced(rec.get("id") or "").split()
-    if len(words) > 1 and words[0] == "Text":
-        # The eleven text styles: "TextBlurOutUp" -> "Text: blur out up".
-        return "Text: " + " ".join(w.lower() for w in words[1:])
+    # Families named by a prefix: "TextBlurOutUp" -> "Text: blur out up",
+    # "LtCleanBar" -> "Lower third: clean bar".
+    family = {"Text": "Text", "Lt": "Lower third", "Caption": "Captions"}.get(words[0] if words else "")
+    if family and len(words) > 1:
+        return f"{family}: " + " ".join(w.lower() for w in words[1:])
     return humanize(rec.get("id") or "Graphic")
 
 
@@ -320,6 +520,14 @@ def look_about(rec: dict) -> str:
     if copy.get("about"):
         return copy["about"]
     fields = rec.get("fields") or {}
+    if (rec.get("id") or "").startswith("Lt") and set(fields) == {"name", "role"}:
+        return _LOWER_THIRD
+    if rec.get("group") == "Captions":
+        # True, and worth saying where it is seen: these play the sample
+        # sentence the component shipped with.
+        return ("Animated captions in this style. They play a built-in "
+                "sample sentence — they do not read your transcript, so "
+                "there is nothing to type here.")
     if not fields:
         return "A moving background. It draws no words, so there is nothing to type."
     if list(fields) == ["text"]:

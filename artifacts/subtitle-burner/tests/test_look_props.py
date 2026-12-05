@@ -142,9 +142,13 @@ def test_an_unknown_look_is_refused(client):
 
 
 def test_another_engine_is_refused_rather_than_answered_empty(client):
-    """Hyperframes keeps content in its own shape. An empty form would
-    silently throw away whatever was typed into it."""
-    assert client.get("/looks/fields?engine=hyperframes&id=x").status_code == 400
+    """An engine with no field specs is told so. An empty form would
+    silently throw away whatever was typed into it.
+
+    Hyperframes and the talking-head effects used to be refused here.
+    Both declare fields now -- test_hyperframes_slots.py, test_effects_fields.py.
+    """
+    assert client.get("/looks/fields?engine=motion&id=x").status_code == 400
 
 
 # ---- /looks/render ----------------------------------------------------------

@@ -49,6 +49,7 @@ import taste  # noqa: E402
 import serp_card  # noqa: E402
 import clip_brief  # noqa: E402
 import look_copy  # noqa: E402
+import hyperframes_slots  # noqa: E402
 
 # ---- Local env auto-load ----
 # Loads KEY=VALUE pairs from .env / .env.local in the project root so Flask
@@ -21377,6 +21378,7 @@ def _load_hyperframes_recipes() -> tuple:
         "id": "HyperTitle", "file": "index.html", "group": "Titles",
         "words": ("hyper title", "hyperframes title"),
         "dur": 3.0, "place": "full", "props": "text",
+        "fields": hyperframes_slots.NATIVE["HyperTitle"]["fields"],
     }]
     manifest = HYPERFRAMES_DIR / "hyperframes.json"
     try:
@@ -21406,6 +21408,15 @@ def _load_hyperframes_recipes() -> tuple:
             "place": _hyperframes_place(name, html),
             "group": _hyperframes_group(name),
         }
+        # What a person can type into this one. Without it the overlay can
+        # only ever draw the registry's sample -- "Dr. Maya Chen" on every
+        # lower third -- and nothing declares fields for the gate, the
+        # model's prompt or the panel to read. `slots` is the registry name
+        # hyperframes_slots knows the composition by.
+        fields = hyperframes_slots.fields_for(name)
+        if fields:
+            rec["fields"] = fields
+            rec["slots"] = name
         recs.append(rec)
         seen.add(rel)
     return tuple(recs)
@@ -21459,6 +21470,52 @@ def _effects_lookbook() -> tuple:
     return _EFFECTS_LOOKBOOK_CACHE
 
 
+# What each talking-head effect draws that a person can change. They are
+# templates with one slot each, and the slot was only ever reachable by
+# putting a phrase in quotes inside a description -- so the panel offered a
+# "describe it" box, and Redo sent that prose back through the matcher,
+# which swapped the effect for an improvised drawing whenever the effect's
+# name was edited out of it.
+_EFFECTS_FIELDS = {
+    "backdrop-word": {"text": {"type": "text", "max": 48}},
+    "spotlight": {"text": {"type": "text", "max": 48}},
+    "reject-stamp": {"text": {"type": "text", "max": 16}},
+    "comment-box": {"text": {"type": "text", "max": 48}},
+    "huge-strike": {"text": {"type": "text", "max": 48}},
+    "todo": {"items": {"type": "lines", "max_lines": 3, "max": 24}},
+}
+# Drawn when nothing was given. An effect that is only a word draws
+# nothing at all without one; the spotlight is the exception, it still dims.
+_EFFECTS_DEFAULT_WORD = {
+    "backdrop-word": "WATCH THIS", "reject-stamp": "REJECT",
+    "comment-box": "nice", "huge-strike": "NO",
+}
+
+
+def _effects_content(rec: dict, description: str, content) -> dict:
+    """What a talking-head effect will actually draw, as named fields.
+
+    Typed fields win. Without them the first quoted phrase of the
+    description is used, as it always was, and failing that the effect's
+    stock word -- recorded here either way, so the panel shows the words
+    that are in the video rather than an empty box beside them.
+    """
+    fields = rec.get("fields") or {}
+    if not fields:
+        return {}
+    named = _look_content(rec, content) if isinstance(content, dict) else {}
+    if "items" in fields:
+        return named if named.get("items") else {"items": _effects_items(description, 3)}
+    if named.get("text"):
+        return named
+    quoted = re.search(r'[“"\']([^”"\']+)[”"\']', description or "")
+    cap = int(fields["text"].get("max") or 48)
+    if quoted:
+        return {"text": quoted.group(1)[:cap]}
+    stock = _EFFECTS_DEFAULT_WORD.get(rec["id"])
+    return {"text": stock} if stock else {}
+
+
 def _effects_wired() -> tuple:
     global _EFFECTS_WIRED_CACHE
     if _EFFECTS_WIRED_CACHE is None:
@@ -21478,6 +21535,9 @@ def _effects_wired() -> tuple:
                 "behind": bool(look.get("behind")),
                 "props": look.get("props"),
             })
+            fields = _EFFECTS_FIELDS.get(recs[-1]["id"])
+            if fields:
+                recs[-1]["fields"] = fields
         _EFFECTS_WIRED_CACHE = tuple(recs)
     return _EFFECTS_WIRED_CACHE
 
@@ -21520,15 +21580,19 @@ def _effects_items(description: str, n: int = 3) -> list[str]:
     return items
 
 
-def _effects_motion_spec(rec: dict, description: str, duration: float | None) -> dict:
-    """Canned motion.py scenes for wired look-book overlays (not their fx.py)."""
+def _effects_motion_spec(rec: dict, description: str, duration: float | None,
+                         named: dict | None = None) -> dict:
+    """Canned motion.py scenes for wired look-book overlays (not their fx.py).
+
+    `named` is what `_effects_content` settled on. Passing nothing reads
+    the description, as before.
+    """
     dur = max(0.8, min(12.0, float(duration))) if duration else rec["dur"]
     rid = rec["id"]
     gold, ink, red = "#FFD60A", "#0F1220", "#E11D2E"
-    text = _quoted_look_text(description, {
-        "backdrop-word": "WATCH THIS", "reject-stamp": "REJECT",
-        "comment-box": "nice", "huge-strike": "NO", "spotlight": "WATCH",
-    }.get(rid, "WATCH THIS"))
+    if named is None:
+        named = _effects_content(rec, description, None)
+    text = str(named.get("text") or "")
     if rid == "backdrop-word":
         return {"duration": dur, "size": [1080, 1920], "placement": "full",
                 "layers": [
@@ -21538,12 +21602,11 @@ def _effects_motion_spec(rec: dict, description: str, duration: float | None) ->
                               {"t": 0.45, "y": 820, "opacity": 1, "scale": 1, "ease": "back"},
                               {"t": dur, "opacity": 1}]}]}
     if rid == "spotlight":
-        quoted = re.search(r'[“"\']([^”"\']+)[”"\']', description or "")
         layers = [{"id": "dark", "type": "rect", "x": 540, "y": 960, "w": 1080, "h": 1920,
                    "fill": "#000000CC",
                    "keys": [{"t": 0, "opacity": 0}, {"t": 0.35, "opacity": 1, "ease": "out"}]}]
-        if quoted:
-            layers.append({"id": "w", "type": "text", "text": quoted.group(1)[:48].upper(),
+        if text:
+            layers.append({"id": "w", "type": "text", "text": text[:48].upper(),
                            "x": 540, "y": 640, "size": 140, "font": "Anton", "color": gold,
                            "max_width": 960,
                            "keys": [{"t": 0.2, "opacity": 0, "scale": 0.85},
@@ -21580,7 +21643,7 @@ def _effects_motion_spec(rec: dict, description: str, duration: float | None) ->
                               {"t": 1.35, "opacity": 1, "scale": 1.15, "ease": "back"},
                               {"t": 1.5, "scale": 1}]}]}
     if rid == "todo":
-        items = _effects_items(description, 3)
+        items = [str(i)[:24] for i in (named.get("items") or [])][:3]
         layers = [{"id": "card", "type": "rect", "x": 540, "y": 420, "w": 860, "h": 520,
                    "radius": 36, "fill": "#FFFFFF",
                    "keys": [{"t": 0, "y": 520, "opacity": 0},
@@ -21619,14 +21682,21 @@ def _effects_motion_spec(rec: dict, description: str, duration: float | None) ->
 
 def _make_effects_look(rec: dict, description: str, timeline: dict | None,
                        duration: float | None,
-                       photos: list | None = None) -> dict:
-    """Render a wired look-book overlay (motion.py or Remotion orbit)."""
+                       photos: list | None = None,
+                       content: dict | None = None) -> dict:
+    """Render a wired look-book overlay (motion.py or Remotion orbit).
+
+    `content` is the panel's typed fields; without it the words come out
+    of the description. Either way the clip records which effect it is and
+    what it says, so it can be changed later without being described again.
+    """
     tl = timeline or {}
     if rec.get("engine") == "remotion_orbit":
         out = _make_remotion_orbit(description, timeline, duration, photos)
         out["behind"] = True
         return out
-    spec = motion.normalize(_effects_motion_spec(rec, description, duration))
+    named = _effects_content(rec, description, content)
+    spec = motion.normalize(_effects_motion_spec(rec, description, duration, named))
     spec = motion.fit_to_content(spec)
     out = _render_motion_asset(spec, description, tl.get("canvas") or "9x16",
                                int(tl.get("fps") or 30))
@@ -21634,6 +21704,9 @@ def _make_effects_look(rec: dict, description: str, timeline: dict | None,
         out["behind"] = True
     out.setdefault("device", {})["engine"] = "effects"
     out["device"]["composition"] = rec["id"]
+    if rec.get("fields"):
+        out["device"]["look_id"] = rec["id"]
+        out["device"]["content"] = named
     return out
 
 
@@ -22655,17 +22728,57 @@ def _render_hyperframes_webm(composition_file: str, props: dict, out_path: Path)
         raise RuntimeError(err)
 
 
+def _render_hyperframes_slotted(rec: dict, named: dict, props: dict, out_path: Path) -> None:
+    """Render a composition with the person's words in place of the sample's.
+
+    The registry file is not edited: a rewritten copy is written beside it
+    (beside, because the page reaches its fonts and scripts by relative
+    path), rendered, and removed. A composition with no slots renders as is.
+    """
+    name = rec.get("slots")
+    if not name:
+        _render_hyperframes_webm(rec["file"], props, out_path)
+        return
+    src = HYPERFRAMES_DIR / rec["file"]
+    page, variables = hyperframes_slots.apply(src.read_text(encoding="utf-8"), name, named)
+    tag = hashlib.md5(page.encode("utf-8")).hexdigest()[:12]
+    # No leading dot: the renderer refuses a dot-file as "a private project
+    # file". The name is in .gitignore instead.
+    tmp = src.with_name(f"slotted-{tag}-{src.name}")
+    try:
+        tmp.write_text(page, encoding="utf-8")
+        rel = str(tmp.relative_to(HYPERFRAMES_DIR)).replace("\\", "/")
+        _render_hyperframes_webm(rel, {**props, **variables}, out_path)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
 def _make_hyperframes_look(rec: dict, description: str, timeline: dict | None,
                            duration: float | None, content: dict | None = None) -> dict:
     """Render a Hyperframes HTML composition onto the overlay track."""
     dur = max(0.8, min(12.0, float(duration))) if duration else rec["dur"]
+    # What was typed, through the same gate a Remotion look uses. Kept so the
+    # panel can show it back: without it the clip only knows its prose.
+    named = _look_content(rec, content)
+    if not named and rec.get("slots"):
+        # `/lt clean bar "Ada Onyekaba"`: the one quoted phrase is the first
+        # thing the look says. Nothing else is read out of the prose.
+        said = _quoted_look_text(description, "")
+        first = next(iter(rec["fields"]))
+        if said and rec["fields"][first].get("type") == "text":
+            named = _look_content(rec, {first: said})
     # The tokens go through even for a look with no content props: that is how
     # the HTML engine stops drawing in a colour nobody chose.
-    props = _remotion_look_props(rec, description, timeline, content)
-    key = hashlib.md5(json.dumps({"c": rec["id"], "p": props, "d": dur}, sort_keys=True).encode()).hexdigest()[:16]
+    props = _remotion_look_props(rec, description, timeline, None, validated=named)
+    key = hashlib.md5(json.dumps({"c": rec["id"], "p": props, "d": dur, "n": named,
+                                  "v": 2 if rec.get("slots") else 1},
+                                 sort_keys=True).encode()).hexdigest()[:16]
     src = CACHE_DIR / f"hyperframes_{rec['id']}_{key}.webm"
     if not (src.exists() and src.stat().st_size > 200):
-        _render_hyperframes_webm(rec["file"], props, src)
+        _render_hyperframes_slotted(rec, named, props, src)
     asset_id = hashlib.md5(src.name.encode()).hexdigest()
     dest = ASSET_DIR / f"{asset_id}.webm"
     ASSET_DIR.mkdir(parents=True, exist_ok=True)
@@ -22682,6 +22795,9 @@ def _make_hyperframes_look(rec: dict, description: str, timeline: dict | None,
             "box": box,
             "device": {"kind": "animation", "engine": "hyperframes",
                        "composition": rec["id"], "description": description,
+                       # Same two keys a Remotion look records, so the same
+                       # settings panel can open it and show what was kept.
+                       "look_id": rec["id"], "content": named,
                        "spec": {"props": props, "file": rec["file"]}}}
 
 
@@ -23081,6 +23197,19 @@ def _remotion_rec_by_id(look_id: str) -> dict | None:
     return next((r for r in REMOTION_RECIPES if r["id"] == lid), None)
 
 
+def _look_rec_by_engine(engine: str, look_id: str) -> dict | None:
+    """One look by exact id, in the engine named. Never a stub."""
+    if engine == "remotion":
+        return _remotion_rec_by_id(look_id)
+    if engine == "hyperframes":
+        lid = str(look_id or "").strip()
+        return next((r for r in _hyperframes_recipes() if r["id"] == lid), None) if lid else None
+    if engine == "effects":
+        lid = str(look_id or "").strip()
+        return next((r for r in _effects_wired() if r["id"] == lid), None) if lid else None
+    return None
+
+
 @app.route("/looks/fields", methods=["GET"])
 def looks_fields():
     """What one look lets you set, for the timeline's properties panel.
@@ -23090,17 +23219,16 @@ def looks_fields():
     needs one of them open at a time.
     """
     engine = (request.args.get("engine") or "remotion").strip().lower()
-    if engine != "remotion":
-        # Hyperframes and the talking-head ports keep their content in
-        # their own shapes. Saying so beats returning {} and letting the
-        # panel draw an empty form that silently discards what is typed.
+    if engine not in ("remotion", "hyperframes", "effects"):
+        # Saying so beats returning {} and letting the panel draw an empty
+        # form that silently discards what is typed.
         return jsonify({"error": f"No field spec for engine {engine!r}"}), 400
-    rec = _remotion_rec_by_id(request.args.get("id") or "")
+    rec = _look_rec_by_engine(engine, request.args.get("id") or "")
     if rec is None:
         return jsonify({"error": "Unknown look"}), 404
     said = look_copy.describe(rec)
     return jsonify({
-        "id": rec["id"], "engine": "remotion",
+        "id": rec["id"], "engine": engine,
         "fields": rec.get("fields") or {},
         # The same fields as the panel should SHOW them: in the recipe's
         # order (a JSON object arrives alphabetical, which is how "Count
@@ -23136,12 +23264,18 @@ def looks_render():
     handed to <Img> as a URL. The panel is not a way around the gate.
     """
     data = request.get_json(force=True) or {}
-    rec = _remotion_rec_by_id(data.get("look_id") or "")
+    engine = str(data.get("engine") or "remotion").strip().lower()
+    rec = _look_rec_by_engine(engine, data.get("look_id") or "")
     if rec is None:
         return jsonify({"error": "Unknown look"}), 404
     if not rec.get("fields"):
         return jsonify({"error": f"{rec['id']} takes no content"}), 400
-    if not _remotion_ready():
+    if engine == "hyperframes":
+        if not _hyperframes_ready():
+            return jsonify({"error": "Hyperframes cannot render on this server."}), 503
+    elif engine == "effects":
+        pass                      # drawn in-process; there is no engine to be missing
+    elif not _remotion_ready():
         missing = _remotion_status()["missing"]
         return jsonify({"error": "Remotion cannot render here -- missing: "
                                  + ("; ".join(missing) if missing else "unknown")}), 503
@@ -23162,8 +23296,13 @@ def looks_render():
     # matched from it, and nothing is read out of it. The fields decide.
     desc = str(data.get("description") or rec["words"][0])[:600]
     try:
-        info = _make_remotion_look(rec, desc, tl, dur, content)
-    except (RuntimeError, OSError, ValueError) as e:
+        if engine == "hyperframes":
+            info = _make_hyperframes_look(rec, desc, tl, dur, content)
+        elif engine == "effects":
+            info = _make_effects_look(rec, desc, tl, dur, None, content)
+        else:
+            info = _make_remotion_look(rec, desc, tl, dur, content)
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
         return jsonify({"error": str(e)[:300]}), 500
     return jsonify({**info, "clip": _device_overlay_clip(info, start)})
 

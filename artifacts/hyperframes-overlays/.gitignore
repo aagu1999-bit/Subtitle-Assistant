@@ -3,3 +3,5 @@ renders
 .debug
 .hyperframes
 *.js.map
+# A composition rewritten with someone's words, rendered and removed.
+slotted-*.html

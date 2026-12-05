@@ -111,10 +111,15 @@
 
   const _lookFieldsCache = {};
 
-  function lookFields(id) {
-    if (_lookFieldsCache[id]) return Promise.resolve(_lookFieldsCache[id]);
-    return api("/looks/fields?engine=remotion&id=" + encodeURIComponent(id))
-      .then((d) => { _lookFieldsCache[id] = d; return d; });
+  function lookFields(id, engine) {
+    const key = (engine || "remotion") + ":" + id;
+    if (_lookFieldsCache[key]) return Promise.resolve(_lookFieldsCache[key]);
+    const url = engine === "hyperframes"
+      ? "/looks/fields?engine=hyperframes&id=" + encodeURIComponent(id)
+      : engine === "effects"
+        ? "/looks/fields?engine=effects&id=" + encodeURIComponent(id)
+        : "/looks/fields?engine=remotion&id=" + encodeURIComponent(id);
+    return api(url).then((d) => { _lookFieldsCache[key] = d; return d; });
   }
 
   // "personName" / "countLabel" -> "Person name" / "Count label". Only a
@@ -359,12 +364,31 @@
       + `</div>`;
   }
 
+  // One panel for every graphic that declares what it takes: the Remotion
+  // looks, and the Hyperframes ones (lower thirds, follow cards, posts).
+  // A talking-head effect placed before it recorded its words still has
+  // them: they are the quoted phrase in its description. Without this the
+  // box would open empty beside a video that plainly says something.
+  function describedContent(dev, fields) {
+    const first = fields[0];
+    const m = /[“"']([^”"']+)[”"']/.exec((dev && dev.description) || "");
+    if (!dev || dev.engine !== "effects" || !first || !m) return {};
+    if (first.type === "lines") {
+      return { [first.name]: m[1].split(/[,/|]/).map((t) => t.trim()).filter(Boolean) };
+    }
+    return first.type === "text" ? { [first.name]: m[1] } : {};
+  }
+
   async function renderRemotionLookProps(host, c, api_) {
-    const id = c.device.look_id;
+    const engine = c.device.engine === "hyperframes" || c.device.engine === "effects"
+      ? c.device.engine : "remotion";
+    // A Hyperframes clip placed before it recorded `look_id` still knows
+    // its composition, which is the same id.
+    const id = c.device.look_id || c.device.composition;
     host.innerHTML = lookHead(null, id) + `<p class="lk-hint">Reading what this graphic takes…</p>`;
     let meta;
     try {
-      meta = await lookFields(id);
+      meta = await lookFields(id, engine);
     } catch (e) {
       host.innerHTML = lookHead(null, id)
         + `<p class="lk-note lk-note-warn">Could not load its settings: ${esc(e.message)}</p>`;
@@ -375,8 +399,8 @@
       host.innerHTML = lookHead(meta, id);
       return;
     }
-    const content = c.device.content || {};
     const fields = lookFieldList(meta);
+    const content = c.device.content || describedContent(c.device, fields);
     const byName = {};
     fields.forEach((f) => { byName[f.name] = f; });
     const labelOf = (n) => (byName[n] ? byName[n].label : fieldLabel(n));
@@ -409,6 +433,7 @@
       try {
         const d = await post("/looks/render", {
           look_id: id,
+          engine,
           content: readFields(host),
           start: c.start || 0,
           job_id: api_.tl.job_id,
@@ -1005,10 +1030,34 @@
       renderRemotionLookProps(host, c, api_);
       return;
     }
-    if (c.device.kind === "animation") {
-      host.innerHTML = `<hr class="tl-sep"><label class="tl-prop-sectlabel">✨ Animation</label>
-        <label class="tl-prop">Describe it<textarea rows="4" maxlength="600" data-anim-desc>${esc(c.device.description || "")}</textarea></label>
-        <button type="button" class="btn btn-secondary btn-block" data-act="animredo">↻ Redo animation</button>`;
+    // Hyperframes graphics are "animation" too, so they also fell through
+    // to the box below -- where Redo quietly replaced a lower third with a
+    // freshly improvised drawing of one.
+    if (c.device.engine === "hyperframes" && (c.device.look_id || c.device.composition)) {
+      renderRemotionLookProps(host, c, api_);
+      return;
+    }
+    // Anything drawn from prose: a freehand animation, or an effect that
+    // has no words of its own to type.
+    const describedPanel = () => {
+      const port = c.device.engine === "effects";
+      host.innerHTML = lookHead({
+        title: port ? "Talking-head effect" : "Custom animation",
+        about: port
+          ? "A ready-made effect, picked by the words in its description. "
+            + "Keep its name in there when you redo it — without it, a "
+            + "freshly drawn animation takes its place."
+          : "Drawn from a description, not from a template. Change the "
+            + "description and press Redo to have it drawn again — the "
+            + "result can look different each time.",
+      }, "")
+        + `<div class="lk-fields"><div class="lk-field">`
+        + `<label class="lk-label" for="lkAnimDesc">What it should show</label>`
+        + `<textarea class="lk-input" id="lkAnimDesc" rows="4" maxlength="600" data-anim-desc>${esc(c.device.description || "")}</textarea>`
+        + `<p class="lk-hint">Say what is on screen and any words in it, in plain language.</p>`
+        + `</div></div>`
+        + `<button type="button" class="btn btn-secondary btn-block lk-apply" data-act="animredo">↻ Redo animation</button>`
+        + `<p class="lk-foot">The video only changes when you press Redo.</p>`;
       host.querySelector('[data-act="animredo"]').onclick = async (ev) => {
         const btn = ev.currentTarget;
         const description = host.querySelector("[data-anim-desc]").value.trim();
@@ -1034,17 +1083,38 @@
           btn.textContent = "↻ Redo animation";
         }
       };
+    };
+    // The talking-head effects are templates with a word in them. They are
+    // "animation" as well, and Redo below re-matches prose -- so editing
+    // the effect's name out of the box swapped it for an improvised
+    // drawing. Those with something to type get the typed panel.
+    if (c.device.engine === "effects" && (c.device.look_id || c.device.composition)) {
+      lookFields(c.device.look_id || c.device.composition, "effects").then(
+        (meta) => (meta && meta.editable ? renderRemotionLookProps(host, c, api_) : describedPanel()),
+        describedPanel);
+      return;
+    }
+    if (c.device.kind === "animation") {
+      describedPanel();
       return;
     }
     loadCatalog().then(() => {
       const meta = catalog.byKind[c.device.kind];
       if (!meta) return;
       const labels = (c.device.labels || []).slice();
-      host.innerHTML = `<hr class="tl-sep"><label class="tl-prop-sectlabel">🧩 ${esc(meta.label)}</label>
-        <img class="device-prop-preview" alt="" src="${esc(previewUrl(c.device.kind, labels, api_.tl.canvas))}">`
-        + meta.fields.map((f, i) =>
-          `<label class="tl-prop">${esc(f)}<input type="text" maxlength="120" data-dfi="${i}" value="${esc(labels[i] || "")}"></label>`).join("")
-        + `<button type="button" class="btn btn-secondary btn-block" data-act="devrerender">↻ Re-render graphic</button>`;
+      // The ready-made devices name a field and its example in one string
+      // -- "Subscribers (1.2M)". Split them, so the name is the label and
+      // the example sits underneath as an example.
+      host.innerHTML = lookHead({ title: meta.label, about: meta.blurb ? meta.blurb + "." : "" }, "")
+        + `<img class="device-prop-preview" alt="" src="${esc(previewUrl(c.device.kind, labels, api_.tl.canvas))}">`
+        + `<div class="lk-fields">` + meta.fields.map((f, i) => {
+          const m = /^(.*?)\s*\((.+)\)\s*$/.exec(f);
+          return `<div class="lk-field"><label class="lk-label" for="lkDev${i}">${esc(m ? m[1] : f)}</label>`
+            + `<input type="text" class="lk-input" id="lkDev${i}" maxlength="120" data-dfi="${i}" value="${esc(labels[i] || "")}">`
+            + (m ? `<p class="lk-hint">For example ${esc(m[2])}.</p>` : "") + `</div>`;
+        }).join("") + `</div>`
+        + `<button type="button" class="btn btn-secondary btn-block lk-apply" data-act="devrerender">↻ Re-render graphic</button>`
+        + `<p class="lk-foot">The video only changes when you press Re-render.</p>`;
       host.querySelector('[data-act="devrerender"]').onclick = async (ev) => {
         const btn = ev.currentTarget;
         const next = Array.from(host.querySelectorAll("[data-dfi]")).map((i) => i.value).filter((v) => v.trim());
