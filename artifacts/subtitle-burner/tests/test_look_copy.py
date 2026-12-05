@@ -172,3 +172,18 @@ def test_the_gate_keeps_a_row_that_has_only_a_name(app_mod):
                                                    {"title": "EO Run Club", "score": 0.8}]})
     assert kept["results"][0] == {"title": "Onyx Tennis Club"}
     assert kept["results"][1]["score"] == 0.8
+
+
+def test_a_graphics_own_settings_come_before_the_layout_sliders():
+    """They were the last thing in the layout section: opening a lower third
+    showed start, opacity, trims, presets, four position sliders, fit, fades,
+    entrance, border and sound -- and the name to type only after scrolling
+    past all of it. Seen only in the running app, never in a test page."""
+    js = (BURNER / "static" / "timeline.js").read_text(encoding="utf-8")
+    branch = js[js.index('} else if (t === "overlay") {'):]
+    branch = branch[:branch.index('propSection(c.device ? ')]
+    host = branch.index('id="tlDeviceProps"')
+    assert host < branch.index('let ovBody = "";'), "the fields are back under the sliders"
+    assert branch.count('id="tlDeviceProps"') == 1
+    css = (BURNER / "static" / "timeline.css").read_text(encoding="utf-8")
+    assert ".tl-device-first" in css

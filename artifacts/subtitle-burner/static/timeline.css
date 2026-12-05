@@ -1797,3 +1797,10 @@ body.tl-workspace-focus #tlPropsBtn { display: inline-flex; }
   cursor: pointer;
 }
 .tl-clip-menu button:hover { background: #2a3142; }
+
+/* A graphic's own settings sit at the top of its properties, above the
+   layout controls, so the rule that used to separate them from the sliders
+   above moves underneath. */
+.tl-device-first { margin: 0 0 12px; }
+.tl-device-first:empty { display: none; }
+.tl-device-first .lk-head { border-top: 0; padding-top: 0; margin-top: 0; }

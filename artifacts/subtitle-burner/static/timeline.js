@@ -5820,6 +5820,11 @@
         `<strong>Ducks everything else</strong> and the music to <strong>Ducks under speech</strong> ` +
         `and the bed drops while the voice talks.</p>`;
     } else if (t === "overlay") {
+      // What a graphic SAYS comes first. Its fields used to be the last
+      // thing in the layout section, under a screen and a half of position
+      // sliders, fades and sound -- so opening a lower third showed
+      // everything except the place to type the name.
+      if (c.device) html += `<div id="tlDeviceProps" class="tl-device-first" data-kind="${c.device.kind}"></div>`;
       let ovBody = "";
       // Behind or in front is the first thing about this clip, so it goes
       // first. A background is an overlay that sits behind you -- same
@@ -5904,8 +5909,7 @@
       ovBody += `<div class="tl-sfx-row">${propSelect("sfx", "Sound when it appears", c.sfx || "auto",
         [["auto", autoLbl], ["none", "No sound"]].concat(SFX_CHOICES))}`
         + `<button type="button" class="tl-chip-btn" data-sfx-play="${esc(c.sfx && c.sfx !== "auto" && c.sfx !== "none" ? c.sfx : (c.device ? (tl.sfx_graphics || "pop") : ""))}" title="Hear it">▶</button></div>`;
-      if (c.device) ovBody += `<div id="tlDeviceProps" data-kind="${c.device.kind}"></div>`;
-      html += propSection("🖼 Overlay layout", ovBody, true);
+      html += propSection(c.device ? "🖼 Position, size & timing" : "🖼 Overlay layout", ovBody, true);
       const ovKb = c.ken_burns || {};
       let kbBody = propCheck("ken_burns.enabled", "Slow zoom on this overlay moment", ovKb.enabled);
       if (ovKb.enabled) {
