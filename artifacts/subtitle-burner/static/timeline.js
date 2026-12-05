@@ -2880,6 +2880,15 @@
           // them second. A name already typed on the timeline stays.
           const roles = data.stats.speaker_roles || {};
           tl.speaker_names = tl.speaker_names || {};
+          // A name said in the video ("I'm here with Monique Kai") beats a
+          // role. It replaces a role this code put there earlier, and never
+          // a name somebody typed.
+          const found = data.stats.speaker_names_found || {};
+          Object.keys(found).forEach((id) => {
+            const have = tl.speaker_names[id];
+            const wasRole = have === "Interviewer" || have === "Guest";
+            if (found[id] && (!have || wasRole)) tl.speaker_names[id] = found[id];
+          });
           Object.keys(roles).forEach((id) => {
             const info = roles[id];
             if (info && info.confident && info.role && !tl.speaker_names[id]) {

@@ -51,6 +51,7 @@ import clip_brief  # noqa: E402
 import look_copy  # noqa: E402
 import hyperframes_slots  # noqa: E402
 import path_suggest  # noqa: E402
+import cast as cast_rules  # noqa: E402
 
 # ---- Local env auto-load ----
 # Loads KEY=VALUE pairs from .env / .env.local in the project root so Flask
@@ -12495,7 +12496,8 @@ def _normalize_micro_clip(c, allowed: set, *, pad: float | None = None):
     return {
         "source_job_id": sid,
         "source_filename": fname,
-        "source_label": str(fname).rsplit(".", 1)[0][:60] if fname else sid[:8],
+        "source_label": (_featured_name(sid)
+                         or (str(fname).rsplit(".", 1)[0][:60] if fname else sid[:8])),
         "start_time": round(st, 3),
         "end_time": round(en, 3),
         "title": str(c.get("text") or c.get("title") or "")[:120],
@@ -14060,6 +14062,14 @@ def reframe_status(job_id: str):
                 spoken = _spoken_with_fixes(job_id, diar)
                 roles = infer_speaker_roles(spoken)
                 stats["speaker_roles"] = roles
+                # Names read out of the words ("I'm here with Monique Kai"),
+                # attached to the voice they belong to. Outranks a role: a
+                # chip that says Monique Kai beats one that says Guest.
+                try:
+                    found = _job_cast(job_id, spoken) or {}
+                    stats["speaker_names_found"] = dict(found.get("speaker_names") or {})
+                except Exception:                # noqa: BLE001
+                    stats["speaker_names_found"] = {}
                 # Say so. A correction the card silently honours is
                 # indistinguishable from one it ignored, which is how this
                 # looked like it was not sticking in the first place.
@@ -27281,9 +27291,16 @@ def _transcript_with_brief(job_id: str | None, transcript: str, *,
     `shift` is where the transcript's own clock starts.
     """
     block = clip_brief.as_prompt_text(_job_clip_brief(job_id), span=span, shift=shift)
-    if not block:
+    # Who is named in the words. Without it a name put on screen is whatever
+    # the model made of the transcript's spelling, or nothing at all.
+    try:
+        people = cast_rules.as_prompt_text(_job_cast(job_id))
+    except Exception:                            # noqa: BLE001
+        people = ""
+    head = "\n\n".join(x for x in (block, people) if x)
+    if not head:
         return transcript
-    return f"{block}\n\nSPOKEN WORDS:\n{transcript}"
+    return f"{head}\n\nSPOKEN WORDS:\n{transcript}"
 
 
 def _make_clip_brief(job_id: str, *, force: bool = False) -> dict:
@@ -27456,6 +27473,149 @@ def _clip_facts_for_job(job_id: str) -> tuple[dict, str | None]:
     return facts, why_not
 
 
+# ---- who is in the video ---------------------------------------------------
+# cast.py reads names out of the words. Here it is given the words, the
+# brief and (when a text model is configured) one model reading of the
+# transcript, and the result is kept beside the job.
+
+def _cast_path(job_id: str) -> Path:
+    return UPLOAD_DIR / f"{job_id}_cast.json"
+
+
+def _text_llm_available() -> bool:
+    return bool((os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+                or (os.environ.get("GEMINI_API_KEY") or "").strip())
+
+
+def _cast_signatures(words: list) -> tuple[str, str]:
+    """(everything, text only). Renaming a voice changes the first, not the second."""
+    last = 0.0
+    try:
+        last = float((words[-1] or {}).get("end") or 0) if words else 0.0
+    except (TypeError, ValueError, AttributeError):
+        pass
+    text = f"{len(words)}|{round(last, 1)}"
+    # Word by word, not just which voices exist: an analysis that swaps
+    # SPEAKER_00 and SPEAKER_01 leaves the same set of voices behind, and a
+    # name kept on the old number would then sit on the wrong person.
+    who = hashlib.sha1("|".join(
+        str(w.get("speaker") or "") for w in words if isinstance(w, dict)
+    ).encode("utf-8")).hexdigest()[:16]
+    return f"{text}|{who}", text
+
+
+def _stored_cast(job_id: str | None) -> dict | None:
+    if not job_id:
+        return None
+    try:
+        data = json.loads(_cast_path(job_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("version") != cast_rules.VERSION:
+        return None
+    return data
+
+
+def _job_cast(job_id: str | None, words: list | None = None) -> dict | None:
+    """Who is in a source clip. Never calls a model and never writes.
+
+    The stored answer when it still matches the words; otherwise the same
+    rules run again on the spot, reusing the model's earlier reading and the
+    name a person typed. `words` lets a caller that already has the
+    speaker-stamped words pass them, since the job's own may not be stamped.
+    """
+    if not job_id:
+        return None
+    if words is None:
+        words = (jobs.get(job_id) or {}).get("words") or []
+    if not words:
+        return None
+    stored = _stored_cast(job_id)
+    full, _ = _cast_signatures(words)
+    if stored and stored.get("signature") == full:
+        return stored
+    kept = stored or {}
+    return cast_rules.build(words, brief=_job_clip_brief(job_id),
+                            model_people=kept.get("model_people"),
+                            main_name=kept.get("typed") or "")
+
+
+def _make_cast(job_id: str, *, force: bool = False, main_name: str | None = None) -> dict:
+    """Work out who is in the clip and store it. The model part is best-effort."""
+    words = (jobs.get(job_id) or {}).get("words") or []
+    stored = _stored_cast(job_id) or {}
+    full, text = _cast_signatures(words)
+    typed = (stored.get("typed") or "") if main_name is None else str(main_name)
+    model_people = stored.get("model_people")
+    if force or model_people is None or stored.get("text_signature") != text:
+        model_people = None
+        if words and _text_llm_available():
+            # Names are given at the start and, sometimes, in the sign-off.
+            spoken = " ".join(str(w.get("word") or "").strip() for w in words)
+            excerpt = spoken if len(spoken) <= 3600 else f"{spoken[:2800]} [...] {spoken[-700:]}"
+            try:
+                model_people = cast_rules.normalize_model_people(
+                    _llm_json(cast_rules.model_prompt(excerpt)), words)
+            except Exception as e:               # noqa: BLE001
+                ai_logger.info(f"[{job_id}] cast from the rules alone: {type(e).__name__}: {e}")
+    out = cast_rules.build(words, brief=_job_clip_brief(job_id),
+                           model_people=model_people, main_name=typed)
+    out.update(job_id=job_id, signature=full, text_signature=text,
+               model_people=model_people,
+               made_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    try:
+        _cast_path(job_id).write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    except OSError as e:
+        ai_logger.info(f"[{job_id}] could not store the cast: {e}")
+    return out
+
+
+def _featured_name(job_id: str | None) -> str:
+    """The person a clip is about, when that is known well enough to label it."""
+    try:
+        c = _job_cast(job_id) or {}
+    except Exception:                            # noqa: BLE001
+        return ""
+    if c.get("typed"):
+        return str(c["typed"])[:60]
+    name = str(c.get("featured") or "")
+    sure = any(p.get("name") == name and p.get("sure") for p in c.get("people") or [])
+    return name[:60] if sure else ""
+
+
+def _cast_for_page(c: dict | None) -> dict | None:
+    """The cast without its bookkeeping."""
+    if not isinstance(c, dict):
+        return None
+    return {k: c.get(k) for k in ("people", "featured", "typed", "speaker_names",
+                                  "host_speaker", "count", "used_model")}
+
+
+@app.route("/cast/<job_id>", methods=["GET"])
+def cast_get(job_id: str):
+    """Who is in the clip, as far as is known now. Computes nothing costly."""
+    if job_id not in jobs:
+        return jsonify({"error": "Unknown job"}), 404
+    return jsonify({"cast": _cast_for_page(_job_cast(job_id))})
+
+
+@app.route("/cast/<job_id>", methods=["POST"])
+def cast_make(job_id: str):
+    """Work it out now, or record the name a person gave for this clip.
+
+    Body: {force?: bool, main_name?: str}. A typed name is kept until it is
+    cleared, and outranks anything read from the words.
+    """
+    if job_id not in jobs:
+        return jsonify({"error": "Unknown job"}), 404
+    data = request.get_json(silent=True) or {}
+    name = data.get("main_name")
+    if name is not None:
+        name = " ".join(str(name).split())[:60]
+    return jsonify({"cast": _cast_for_page(
+        _make_cast(job_id, force=bool(data.get("force")), main_name=name))})
+
+
 def _clips_together_path(job_ids: list) -> Path:
     key = hashlib.sha1("|".join(sorted(job_ids)).encode("utf-8")).hexdigest()[:20]
     return UPLOAD_DIR / f"group_{key}_together.json"
@@ -27541,6 +27701,12 @@ def suggest_path_endpoint():
         if why_not:
             looked_errors[jid] = why_not
         clips.append(facts)
+    casts = {}
+    for jid in job_ids:
+        try:
+            casts[jid] = _cast_for_page(_make_cast(jid))
+        except Exception as e:                   # noqa: BLE001
+            ai_logger.info(f"[{jid}] path suggestion without a cast: {e}")
     together, together_why = _clips_together(job_ids)
     if together_why:
         ai_logger.info(f"path suggestion without a side-by-side look: {together_why}")
@@ -27551,6 +27717,8 @@ def suggest_path_endpoint():
         "together": together_why,
     }
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for clip in result["clips"]:
+        clip["cast"] = casts.get(clip.get("job_id"))
     for clip in result["clips"]:
         try:
             prev = _job_path_verdict(clip["job_id"]) or {}

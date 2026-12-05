@@ -5626,7 +5626,13 @@ function _jobReadyForMulti(j) {
   return st === "awaiting_edit" || st === "done" || st === "ready" || !!j.has_words || (j.word_count || 0) > 0;
 }
 
+// Who each source video features, by job id: read from the words when the
+// videos were looked at, or typed into "Who is this?". A clip cut from that
+// video is then labelled with the person rather than the file name.
+const _castNames = {};
+
 function _sourceLabelForJob(jobId, fallback) {
+  if (jobId && _castNames[jobId]) return _castNames[jobId];
   const j = (jobsById && jobsById[jobId]) || null;
   const fname = (j && j.filename) || fallback || String(jobId || "").slice(0, 8);
   return String(fname).replace(/\.[^.]+$/, "");
@@ -9418,6 +9424,11 @@ function _tplRenderFileList() {
       sp.type = "text";
       sp.placeholder = spec.perFile.placeholder || "";
       sp.dataset.tplSpeaker = String(i);
+      // What was typed in this window wins; otherwise the name the words
+      // gave for this video, there to be corrected rather than typed.
+      if (f.who == null && f.kind === "job" && _castNames[f.job_id]) f.who = _castNames[f.job_id];
+      sp.value = f.who || "";
+      sp.oninput = () => { f.who = sp.value; };
       sp.style.cssText = "width:110px;padding:3px 6px;background:#1a1e2a;border:1px solid #2a2f3a;color:#e8eaee;border-radius:6px;font-size:.76rem";
       li.appendChild(sp);
     }
@@ -9530,6 +9541,19 @@ async function runTemplateBuild() {
     }
     cfg.job_ids = jobIds;
     _tplSaveCfg(key, cfg);
+    if (spec.perFile && Array.isArray(cfg.speakers)) {
+      // "Who is this?" used to be collected and then dropped. It is now the
+      // name the clip is labelled with and the name the AI is told to use.
+      await Promise.all(jobIds.map((id, i) => {
+        const name = (cfg.speakers[i] || "").trim();
+        if (name) _castNames[id] = name; else delete _castNames[id];
+        return fetch("/cast/" + id, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ main_name: name }),
+        }).catch(() => { /* the edit does not wait on a label */ });
+      }));
+    }
     _tplStatus("Ready — opening your edit.");
     _tplSetupBusy = false;
     closeTemplateSetup();
@@ -9589,6 +9613,10 @@ async function _tplSuggestPath(items) {
     failed = (e && e.message) || String(e);
   }
   _tplSetupBusy = false;
+  ((result && result.clips) || []).forEach((c) => {
+    const who = _tplFeatured(c.cast);
+    if (c.job_id && who) _castNames[c.job_id] = who;
+  });
   _tplLastVerdict = { result, items, failed };
   _tplRenderVerdict();
 }
@@ -9621,6 +9649,7 @@ function _tplRenderVerdict() {
   $("tplSetupLead").textContent = state.items.length > 1
     ? state.items.length + " videos" : name;
 
+  const clips1 = (result && result.clips) || [];
   let html = "";
   if (state.parent) {
     html += `<button type="button" class="tpl-from-back" id="tplVerdictUp" style="margin-top:10px">` +
@@ -9638,6 +9667,7 @@ function _tplRenderVerdict() {
         det.facts.map((f) => `<span>${_recapEsc(f)}</span>`).join("") + `</div>`;
     }
     if (det.summary) html += `<p class="tpl-verdict-summary">${_recapEsc(det.summary)}</p>`;
+    if (clips1.length === 1) html += _tplCastHtml(clips1[0].cast);
     if ((det.based_on || []).length) {
       html += `<div class="tpl-verdict-basis">Going by ${_recapEsc(_tplJoinWords(det.based_on))}.</div>`;
     }
@@ -9660,8 +9690,9 @@ function _tplRenderVerdict() {
     html += `<div class="tpl-field"><label>The videos</label><ul class="tpl-clips">`;
     clips.forEach((c, i) => {
       const v = c.verdict || {};
+      const who = _tplFeatured(c.cast);
       html += `<li><span class="nm">${_recapEsc(c.name || (state.items[i] || {}).name || "")}</span>` +
-        `<span class="kind">${_recapEsc([v.label, _tplLength(c.duration)].filter(Boolean).join(" \u00b7 "))}</span>` +
+        `<span class="kind">${_recapEsc([who, v.label, _tplLength(c.duration)].filter(Boolean).join(" \u00b7 "))}</span>` +
         `<button type="button" class="tpl-from-back" data-solo="${i}" ` +
         `title="See what to make from this one alone">Just this one \u2192</button></li>`;
     });
@@ -9710,6 +9741,36 @@ function _tplRenderVerdict() {
   host.querySelectorAll("[data-path-other]").forEach((el) => {
     el.onclick = () => _tplTakePath(el.dataset.pathOther, {}, false);
   });
+}
+
+/** The person a clip features, if the words named one clearly. */
+function _tplFeatured(cast) {
+  const c = cast || {};
+  if (c.typed) return c.typed;
+  const p = (c.people || []).find((x) => x.name === c.featured);
+  return p && p.sure ? p.name : "";
+}
+
+/** "Who's in it": the names found, and the head count where it is known. */
+function _tplCastHtml(cast) {
+  const c = cast || {};
+  const people = c.people || [];
+  const count = c.count || {};
+  if (!people.length && !count.note) return "";
+  let html = `<div class="tpl-cast">`;
+  if (people.length) {
+    html += `<div class="tpl-cast-head">Who\u2019s in it</div>`;
+    people.forEach((p) => {
+      const bits = [p.role, p.title].filter(Boolean).join(", ");
+      html += `<div class="tpl-cast-row"><b>${_recapEsc(p.name)}</b>` +
+        (bits ? ` <span class="muted">${_recapEsc(bits)}</span>` : "") +
+        (p.sure ? "" : ` <span class="tpl-cast-unsure">less certain</span>`) +
+        (p.quote ? `<div class="tpl-cast-quote">\u201c${_recapEsc(p.quote)}\u201d</div>` : "") +
+        `</div>`;
+    });
+  }
+  if (count.note) html += `<div class="tpl-verdict-missing">${_recapEsc(count.note)}</div>`;
+  return html + `</div>`;
 }
 
 function _tplLength(seconds) {

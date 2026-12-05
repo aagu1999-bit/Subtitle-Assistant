@@ -2040,6 +2040,14 @@ header.app-header {
   background: #1a1e2a; border: 1px solid #2a2f3a; color: #c8cdd3;
 }
 .tpl-verdict-summary { margin: 9px 0 0; font-size: .84rem; line-height: 1.45; color: #c8cdd3; }
+.tpl-cast { margin-top: 10px; padding-top: 9px; border-top: 1px solid #2a2f3a; }
+.tpl-cast-head { font-size: .7rem; letter-spacing: .06em; text-transform: uppercase; color: #94a3b8; }
+.tpl-cast-row { margin-top: 5px; font-size: .86rem; color: #e8eaee; }
+.tpl-cast-quote { margin-top: 1px; font-size: .74rem; color: #94a3b8; font-style: italic; }
+.tpl-cast-unsure {
+  font-size: .64rem; padding: 1px 6px; border-radius: 20px;
+  color: #f0a58c; border: 1px solid #5a3327; white-space: nowrap;
+}
 .tpl-verdict-basis { margin-top: 8px; font-size: .72rem; color: #94a3b8; }
 .tpl-verdict-missing { margin-top: 5px; font-size: .74rem; line-height: 1.4; color: #f0a58c; }
 .tpl-path {
