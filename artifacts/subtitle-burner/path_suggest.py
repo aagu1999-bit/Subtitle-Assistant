@@ -464,3 +464,111 @@ def suggest(clips: list, together: dict | None = None) -> dict:
         "others": [t for t in every if t not in used],
         "notes": [],
     }
+
+
+# ---- Short clips out of one video, from the words alone ---------------------
+#
+# What the model is asked for when there is one, and what is offered when
+# there is not: every clip starts and ends on a whole sentence, and in an
+# interview every clip is an answer.
+
+def _sentences(words: list | None) -> list[dict]:
+    out, cur, prev_end = [], [], None
+    for w in words or []:
+        if not isinstance(w, dict):
+            continue
+        text = str(w.get("word") or w.get("text") or "").strip()
+        if not text:
+            continue
+        a = _num(w.get("start"))
+        cur.append((a, max(a, _num(w.get("end"))), text))
+        if text[-1:] in ".?!":
+            out.append(cur)
+            cur = []
+    if cur:
+        out.append(cur)
+    sents = []
+    for run in out:
+        start, end = run[0][0], run[-1][1]
+        sents.append({"start": start, "end": end, "n": len(run),
+                      "text": " ".join(t for _, _, t in run),
+                      "question": run[-1][2].endswith("?"),
+                      "gap": (start - prev_end) if prev_end is not None else 0.0})
+        prev_end = end
+    return sents
+
+
+def propose_shorts(words: list | None, *, count: int = 5, clip_sec: float = 35) -> list[dict]:
+    """Up to `count` clips of about `clip_sec`, earliest first.
+
+    With questions in it, each clip is the answer to one. Without, each
+    starts where a new thought starts -- after a pause -- and they are
+    spread across the whole video rather than taken from its first minute.
+    """
+    sents = _sentences(words)
+    if not sents:
+        return []
+    count = int(_clamp(count, 1, 12))
+    clip_sec = float(_clamp(clip_sec, 5, 180))
+
+    def run_from(i: int, stop: int) -> int:
+        j = i
+        while j + 1 < stop and sents[j + 1]["end"] - sents[i]["start"] <= clip_sec + 2:
+            j += 1
+        return j
+
+    cands = []
+    asked = [i for i, s in enumerate(sents) if s["question"] and s["n"] >= 3]
+    if len(asked) >= 2:
+        for k, qi in enumerate(asked):
+            a = qi + 1
+            stop = asked[k + 1] if k + 1 < len(asked) else len(sents)
+            if a >= stop:
+                continue
+            j = run_from(a, stop)
+            dur = sents[j]["end"] - sents[a]["start"]
+            # A whole answer that is shorter than asked for is still a
+            # clip; a one-line reply is not.
+            if dur < max(4.0, min(12.0, clip_sec * 0.3)):
+                continue
+            cands.append({"a": a, "j": j, "dur": dur, "title": sents[qi]["text"],
+                          "reason": "The answer to a question, kept whole: it starts on the "
+                                    "answer's first sentence and ends on a full stop."})
+        cands.sort(key=lambda c: (-min(c["dur"], clip_sec), sents[c["a"]]["start"]))
+    else:
+        total = max(1.0, sents[-1]["end"] - sents[0]["start"])
+        band = total / count
+        starts = [i for i, s in enumerate(sents) if i == 0 or s["gap"] >= 0.7]
+        if len(starts) < count:
+            starts = list(range(len(sents)))
+        best: dict[int, dict] = {}
+        for i in starts:
+            j = run_from(i, len(sents))
+            dur = sents[j]["end"] - sents[i]["start"]
+            if dur < min(clip_sec * 0.5, total * 0.5):
+                continue
+            slot = min(count - 1, int((sents[i]["start"] - sents[0]["start"]) / band))
+            c = {"a": i, "j": j, "dur": dur,
+                 "title": " ".join(sents[i]["text"].split()[:7]).rstrip(",.;:"),
+                 "reason": "Starts where a new thought starts, after a pause, and ends "
+                           "on a full stop."}
+            if slot not in best or dur > best[slot]["dur"] + 1.0:
+                best[slot] = c
+        cands = [best[k] for k in sorted(best)]
+
+    picked: list[dict] = []
+    for c in cands:
+        a0, a1 = sents[c["a"]]["start"], sents[c["j"]]["end"]
+        if any(a0 < q["end_time"] and q["start_time"] < a1 for q in picked):
+            continue
+        picked.append({
+            "start_time": round(a0, 2), "end_time": round(a1, 2),
+            "hook_start_time": round(a0, 2), "hook_end_time": round(min(a1, a0 + 5.0), 2),
+            "hook_quote": sents[c["a"]]["text"][:300], "title": c["title"][:120],
+            "reason": c["reason"], "viral_score": 0, "category": "",
+            "suggested_headline": "",
+        })
+        if len(picked) >= count:
+            break
+    picked.sort(key=lambda c: c["start_time"])
+    return picked

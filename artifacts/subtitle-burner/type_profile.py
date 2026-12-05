@@ -98,6 +98,7 @@ RULE_ORDER = ("name_plate", "punch_in", "big_word", "number", "list", "compare",
 DEFAULTS = {
     "interviews": {
         "label": "Interview",
+        "phrase": "interviews",
         "format": "interview",
         "pace": "steady",
         "pause_keep_s": 1.0,
@@ -113,6 +114,7 @@ DEFAULTS = {
     },
     "tocamera": {
         "label": "To camera",
+        "phrase": "to-camera videos",
         "format": None,
         "pace": "lively",
         "pause_keep_s": 0.6,
@@ -129,6 +131,7 @@ DEFAULTS = {
     },
     "shorts": {
         "label": "Short clips",
+        "phrase": "short clips",
         "format": None,
         "pace": "lively",
         "pause_keep_s": 0.45,
@@ -144,6 +147,7 @@ DEFAULTS = {
     },
     "session": {
         "label": "Session",
+        "phrase": "sessions",
         "format": None,
         "pace": "calm",
         "pause_keep_s": 0.9,
@@ -158,6 +162,7 @@ DEFAULTS = {
     },
     "recap": {
         "label": "Recap",
+        "phrase": "recaps",
         "format": "event_recap",
         "pace": "lively",
         "pause_keep_s": 0.6,
@@ -172,6 +177,7 @@ DEFAULTS = {
     },
     "compilation": {
         "label": "Compilation",
+        "phrase": "compilations",
         "format": None,
         "pace": "steady",
         "pause_keep_s": 0.7,
@@ -274,7 +280,7 @@ def rules_for_page(profile: dict) -> list[dict]:
 
 def for_page(profile: dict) -> dict:
     return {
-        "key": profile["key"], "label": profile["label"],
+        "key": profile["key"], "label": profile["label"], "phrase": profile["phrase"],
         "pace": profile["pace"], "pace_words": PACE_WORDS[profile["pace"]],
         "pause_keep_s": profile["pause_keep_s"],
         "graphics_per_min": profile["graphics_per_min"],

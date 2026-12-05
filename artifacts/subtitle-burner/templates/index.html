@@ -1318,7 +1318,8 @@
       {% if not gemini_enabled %}
       <div id="hlGeminiDisabled" class="panel" style="margin:0 0 14px;border-color:#bf616a;background:#1a1216">
         <p style="margin:0;font-size:.9rem">
-          AI Shorts needs a <code>GEMINI_API_KEY</code> env var. Without it, Find highlights and
+          AI Shorts needs a <code>GEMINI_API_KEY</code> env var. Without it, Find highlights picks
+          clips from the questions and pauses in the transcript instead of asking the AI, and
           Auto-Generate Shorts can’t run. Add the key and restart the server.
         </p>
       </div>

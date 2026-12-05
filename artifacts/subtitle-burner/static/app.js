@@ -3921,6 +3921,12 @@ function renderHighlights(clips, format) {
       if (e.key === "Enter") { e.preventDefault(); titleText.blur(); }
     });
     title.appendChild(titleText);
+    if (Array.isArray(c.who) && c.who.length) {
+      const who = document.createElement("span");
+      who.className = "hl-who";
+      who.textContent = c.who.join(" & ");
+      title.appendChild(who);
+    }
     const dur = document.createElement("span");
     dur.className = "hl-time";
     const updateDurLabel = () =>
@@ -4183,10 +4189,16 @@ function renderHighlights(clips, format) {
 let _hlAvoidRanges = [];
 const hlMoreBtn = $("hlMoreBtn");
 
+// What the setup window was told makes a good clip, and the exact numbers
+// asked for there. Used by the next search and by "More options" after it.
+let _hlPurpose = "";
+let _hlAsked = null;
+
 async function _runFindHighlights({ avoid }) {
   if (!requireReadyTranscript("AI Shorts")) return;
-  const durations = Array.from(document.querySelectorAll(".hl-dur:checked"))
-    .map(el => parseInt(el.value, 10));
+  const asked = _hlAsked && _hlAsked.job_id === currentJobId ? _hlAsked : null;
+  const durations = asked ? [asked.clip_sec]
+    : Array.from(document.querySelectorAll(".hl-dur:checked")).map(el => parseInt(el.value, 10));
   if (!durations.length) {
     alert("Pick at least one target length.");
     return;
@@ -4203,8 +4215,9 @@ async function _runFindHighlights({ avoid }) {
         job_id: currentJobId,
         format: hlFormatEl.value,
         target_durations: durations,
-        num_clips: parseInt(hlCountEl.value, 10),
+        num_clips: asked ? asked.count : parseInt(hlCountEl.value, 10),
         avoid_ranges: avoid || [],
+        purpose: asked ? _hlPurpose : "",
       }),
     });
     const raw = await res.text();
@@ -4223,6 +4236,17 @@ async function _runFindHighlights({ avoid }) {
     if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
     const clips = data.clips || [];
     renderHighlights(clips, data.format || hlFormatEl.value);
+    if (clips.length) {
+      // Say what the choice was based on, so a set of clips cut on
+      // questions is not mistaken for one the AI picked.
+      const notes = [];
+      if (data.source === "rules") {
+        notes.push("picked from the questions and pauses in the transcript, because the AI model could not be asked");
+      } else if (data.format_from === "analysis") {
+        notes.push("clipped as " + String(data.format).replace("_", " ") + ", from the first look at the video");
+      }
+      if (notes.length) hlStatus.textContent += " \u00b7 " + notes.join(" \u00b7 ");
+    }
     // Accumulate every range we've shown so the next "More options" excludes them all.
     for (const c of clips) {
       _hlAvoidRanges.push([c.start_time, c.end_time]);
@@ -9252,7 +9276,7 @@ function _tplProfileHtml(all, p) {
   const opt = (v, t, cur) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(t)}</option>`;
   const plates = p.rules.some((r) => r.id === "name_plate" && r.on);
   let h = `<details${_tplProfileOpen ? " open" : ""}><summary>` +
-    `<span class="tpl-profile-title">How ${/^[aeiou]/i.test(p.label) ? "an" : "a"} ${esc(p.label.toLowerCase())} video is edited</span>` +
+    `<span class="tpl-profile-title">How ${esc(p.phrase)} are edited</span>` +
     `<span class="tpl-profile-sum">${esc(_tplProfileSummary(p))}</span></summary>`;
   h += `<div class="tpl-profile-body">`;
   h += `<div class="tpl-profile-note">${p.notes.map(esc).join(" ")}</div>`;
@@ -9274,7 +9298,7 @@ function _tplProfileHtml(all, p) {
   h += `<div class="tpl-profile-head">When a graphic belongs</div><ul class="tpl-profile-rules">` +
     p.rules.map((r) => `<li><label><input type="checkbox" data-prof-rule="${esc(r.id)}"${r.on ? " checked" : ""}>` +
       `<span><b>${esc(r.name)}</b><em>${esc(r.when)}</em></span></label></li>`).join("") + `</ul>`;
-  h += `<div class="tpl-profile-foot"><span>Kept for every ${esc(p.label.toLowerCase())} video from now on.</span>` +
+  h += `<div class="tpl-profile-foot"><span>Kept for all ${esc(p.phrase)} from now on.</span>` +
     (p.changed.length ? `<button type="button" class="tpl-from-back" data-prof-reset>Back to the defaults</button>` : "") +
     `</div></div></details>`;
   return h;
@@ -10037,6 +10061,7 @@ function _tplHandOff(key, cfg) {
         if (route.tab === "editor" && typeof window.openTimelineEditor === "function") {
           return window.openTimelineEditor(jobId);
         }
+        if (key === "shorts") _tplProposeShorts(jobId, cfg);
       })
       .catch(() => {
         if (route.piece && typeof showStudioPiece === "function") showStudioPiece(route.piece);
@@ -10057,6 +10082,32 @@ function _tplHandOff(key, cfg) {
   // to be found and checked by hand. For "upload several and go" that was
   // the whole friction.
   _tplPreselectMultiJobs(cfg.job_ids || []);
+}
+
+/** Shorts: the numbers were asked for in the setup, so propose the clips
+ *  on arrival instead of leaving an empty tab and a button to find. */
+function _tplProposeShorts(jobId, cfg) {
+  if (typeof _runFindHighlights !== "function" || !jobId) return;
+  const count = Math.max(1, Math.min(12, parseInt(cfg.count, 10) || 5));
+  const clipSec = Math.max(5, Math.min(180, parseInt(cfg.clip_sec, 10) || 30));
+  _hlAsked = { job_id: jobId, count: count, clip_sec: clipSec };
+  _hlPurpose = String(cfg.brief || "").trim();
+  // Show the same numbers on the tab's own controls, as near as they go.
+  const nearest = (els, want) => els.reduce((best, el) =>
+    (!best || Math.abs(parseInt(el.value, 10) - want) < Math.abs(parseInt(best.value, 10) - want)) ? el : best, null);
+  const boxes = Array.from(document.querySelectorAll(".hl-dur"));
+  const box = nearest(boxes, clipSec);
+  boxes.forEach((el) => { el.checked = el === box; });
+  if (hlCountEl) {
+    const opt = nearest(Array.from(hlCountEl.options), count);
+    if (opt) hlCountEl.value = opt.value;
+  }
+  // Touching the tab's own controls afterwards goes back to reading them.
+  boxes.concat(hlCountEl ? [hlCountEl] : []).forEach((el) => {
+    el.addEventListener("change", () => { _hlAsked = null; }, { once: true });
+  });
+  _hlAvoidRanges = [];
+  _runFindHighlights({ avoid: [] });
 }
 
 /** Tick the boxes for the jobs this setup just built. */

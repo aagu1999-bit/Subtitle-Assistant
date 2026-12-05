@@ -5789,8 +5789,14 @@ def _snap_suggestions_to_quotes(raw: list, words: list, *,
 
 def _build_clip_suggestion_prompt(transcript: str, format_type: str,
                                    target_durations: list, num_clips: int,
-                                   avoid_ranges: list | None = None) -> str:
+                                   avoid_ranges: list | None = None,
+                                   purpose: str | None = None) -> str:
     rubric = _FORMAT_RUBRICS.get(format_type, _FORMAT_RUBRICS["auto"])
+    if purpose:
+        # What the person said makes a good clip in THIS video. It outranks
+        # the general rubric: they have seen the footage.
+        rubric += ("\n\nWHAT THE EDITOR IS LOOKING FOR (this comes first):\n"
+                   + str(purpose).strip()[:500])
     # 3s is the hard floor — anything shorter isn't a clip, it's a flicker.
     sorted_durations = sorted(set(int(d) for d in target_durations if int(d) >= 3))
     if not sorted_durations:
@@ -9808,15 +9814,43 @@ def suggest_clips():
         except (TypeError, ValueError, IndexError):
             continue
 
-    transcript = _format_transcript_for_llm(words)
+    # What the video was found to be decides the rubric when nobody chose
+    # one, so an interview is clipped as an interview without being told.
+    format_from = "asked"
+    if format_type == "auto":
+        src_id, _ = _job_origin(job_id)
+        kind = ((_job_path_verdict(src_id) or {}).get("verdict") or {}).get("kind")
+        found = {"interview": "interview", "conversation": "interview",
+                 "footage": "event_recap", "voiceover": "event_recap"}.get(kind)
+        if found:
+            format_type, format_from = found, "analysis"
+        else:
+            format_from = "auto"
+    purpose = str(data.get("purpose") or "").strip()[:500]
+
+    # With what is on screen, who is in it and how this kind of video is
+    # cut in front of the words, when the video has been looked at.
+    transcript = _transcript_with_brief(job_id, _format_transcript_for_llm(words))
     prompt = _build_clip_suggestion_prompt(
-        transcript, format_type, durations, num_clips, avoid_ranges
+        transcript, format_type, durations, num_clips, avoid_ranges,
+        purpose=purpose or None,
     )
 
+    source, warning = "model", None
     try:
         result = _gemini_generate_clip_suggestions(prompt)
     except RuntimeError as exc:
-        return jsonify({"error": str(exc)}), 500
+        # No model to ask. The words still say where the answers are, so
+        # clips are offered from those and labelled as such, instead of an
+        # error and an empty tab.
+        clip_sec = min(durations, key=lambda d: abs(d - 35)) if len(durations) > 1 else durations[0]
+        rule_words = [w for w in words if not any(
+            a <= float(w.get("start", 0) or 0) < b for a, b in avoid_ranges)]
+        result = {"clips": path_suggest.propose_shorts(
+            rule_words, count=num_clips, clip_sec=clip_sec)}
+        source, warning = "rules", str(exc)[:300]
+        if not result["clips"]:
+            return jsonify({"error": str(exc)}), 500
 
     clips = result.get("clips") or []
     src_max_t = float(words[-1].get("end", 0)) if words else 0
@@ -9845,7 +9879,8 @@ def suggest_clips():
     # Force every clip's length to one of the user's selected targets — Gemini
     # treats durations as suggestions even when told they're strict, so we snap
     # end_time to the nearest word boundary at start + nearest_target.
-    _snap_clip_to_target_durations(cleaned, words, durations)
+    if source == "model":
+        _snap_clip_to_target_durations(cleaned, words, durations)
     # Hard 3s floor — drop anything that ended up too short to be a real clip.
     cleaned = [c for c in cleaned if (c["end_time"] - c["start_time"]) >= 3]
     # Drop clips that materially overlap any avoid_range (≥50% of clip inside).
@@ -9866,8 +9901,23 @@ def suggest_clips():
     cleaned.sort(key=lambda c: c["start_time"])
     # Tag overlap groups so the UI can tint same-content variants together.
     _detect_overlap_groups(cleaned, threshold=0.90)
+    # Who is talking in each, by name, when the voices have been told apart.
+    try:
+        names = (_job_cast(_job_origin(job_id)[0]) or {}).get("speaker_names") or {}
+    except Exception:                            # noqa: BLE001
+        names = {}
+    if names and _job_origin(job_id)[0] == job_id:
+        for c in cleaned:
+            heard = []
+            for w in words:
+                if c["start_time"] <= float(w.get("start", 0) or 0) < c["end_time"]:
+                    who = names.get(w.get("speaker"))
+                    if who and who not in heard:
+                        heard.append(who)
+            c["who"] = heard
 
-    return jsonify({"clips": cleaned, "format": format_type})
+    return jsonify({"clips": cleaned, "format": format_type, "format_from": format_from,
+                    "source": source, "warning": warning})
 
 
 def _create_clip_from_job(source_job_id: str, start: float, end: float, label: str, style=None) -> str:

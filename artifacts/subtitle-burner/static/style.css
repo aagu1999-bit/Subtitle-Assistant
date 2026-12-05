@@ -2426,3 +2426,5 @@ header.app-header {
   border-radius: 7px; padding: 6px 8px; font: inherit; font-size: .82rem;
 }
 .tpl-profile-row select:disabled { opacity: .45; }
+
+.hl-who { margin-left: 8px; font-size: .74rem; font-weight: 600; color: var(--studio-accent, #c8f542); }
