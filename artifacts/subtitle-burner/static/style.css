@@ -2396,3 +2396,33 @@ header.app-header {
   box-shadow: 0 10px 30px rgba(0,0,0,.4); transition: opacity .2s, transform .2s; z-index: 13000; max-width: 90vw;
 }
 .studio-toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* How this kind of video is edited: the profile block in the setup window. */
+.tpl-profile { margin-top: 14px; }
+.tpl-profile details { border: 1px solid #2a2f3a; border-radius: 10px; background: rgba(255,255,255,.02); }
+.tpl-profile summary { cursor: pointer; padding: 10px 12px; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.tpl-profile summary::-webkit-details-marker { display: none; }
+.tpl-profile-title { font-size: .86rem; font-weight: 600; color: #e8eaee; }
+.tpl-profile-title::before { content: "\25B8"; display: inline-block; margin-right: 7px; color: var(--studio-accent, #c8f542); transition: transform .15s; }
+.tpl-profile details[open] .tpl-profile-title::before { transform: rotate(90deg); }
+.tpl-profile-sum { font-size: .76rem; color: #94a3b8; padding-left: 18px; }
+.tpl-profile-body { padding: 2px 12px 12px; }
+.tpl-profile-note { font-size: .78rem; color: #c8cdd3; line-height: 1.4; }
+.tpl-profile-head { margin: 12px 0 5px; font-size: .7rem; letter-spacing: .06em; text-transform: uppercase; color: #94a3b8; }
+.tpl-profile-row { display: flex; align-items: center; gap: 8px; margin-top: 5px; font-size: .82rem; color: #c8cdd3; }
+.tpl-profile-row label { flex: 0 0 148px; }
+.tpl-profile-row select { flex: 1 1 auto; min-width: 0; }
+.tpl-profile-row input[type="number"] { width: 78px; }
+.tpl-profile-row .unit { color: #94a3b8; font-size: .76rem; }
+.tpl-profile-rules { list-style: none; margin: 0; padding: 0; }
+.tpl-profile-rules li { margin-top: 6px; }
+.tpl-profile-rules label { display: flex; gap: 9px; align-items: flex-start; cursor: pointer; }
+.tpl-profile-rules input { margin-top: 3px; accent-color: var(--studio-accent, #c8f542); }
+.tpl-profile-rules b { display: block; font-size: .82rem; color: #e8eaee; font-weight: 600; }
+.tpl-profile-rules em { display: block; font-size: .76rem; color: #94a3b8; font-style: normal; }
+.tpl-profile-foot { margin-top: 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: .74rem; color: #94a3b8; }
+.tpl-profile-row select, .tpl-profile-row input[type="number"] {
+  background: #12151c; border: 1px solid #2a2f3a; color: #e8eaee;
+  border-radius: 7px; padding: 6px 8px; font: inherit; font-size: .82rem;
+}
+.tpl-profile-row select:disabled { opacity: .45; }

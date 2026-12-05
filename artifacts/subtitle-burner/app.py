@@ -52,6 +52,7 @@ import look_copy  # noqa: E402
 import hyperframes_slots  # noqa: E402
 import path_suggest  # noqa: E402
 import cast as cast_rules  # noqa: E402
+import type_profile  # noqa: E402
 
 # ---- Local env auto-load ----
 # Loads KEY=VALUE pairs from .env / .env.local in the project root so Flask
@@ -9934,6 +9935,14 @@ def _create_clip_from_job(source_job_id: str, start: float, end: float, label: s
         "filename": new_filename,
     }
     _db_save_job(new_job_id)
+    # What it was cut from. The piece counts from zero and has none of the
+    # source's analysis, so who is in it and what kind of video it is are
+    # read back from the source through this.
+    try:
+        (UPLOAD_DIR / f"{new_job_id}_from.json").write_text(json.dumps(
+            {"source": source_job_id, "in": float(start), "out": float(end)}), encoding="utf-8")
+    except (OSError, TypeError, ValueError):
+        pass
     return new_job_id
 
 @app.route("/selftest")
@@ -20877,7 +20886,10 @@ def _make_animation(description: str, timeline: dict | None,
                       "kind": "bug" if isinstance(e, _BUG) else "unavailable"}
             ai_logger.warning(f"[remotion] orbit did not render, falling back to motion.py: {e}")
     if not freehand:
-        raise RuntimeError("no wired look for this beat")
+        # With the reason, when a named look was found and could not be
+        # drawn: "no wired look" alone reads as if nothing matched.
+        raise RuntimeError("no wired look for this beat"
+                           + (f": {missed['why']}" if missed else ""))
     spec = _design_animation(description, timeline, duration)
     tl = timeline or {}
     return _render_motion_asset(spec, description, tl.get("canvas") or "9x16",
@@ -24269,7 +24281,8 @@ def _build_ai_edit_timeline(job_id: str, t_in: float, t_out: float,
                             insert_media: bool = True,
                             hook: dict | None = None,
                             graphics: list | None = None,
-                            protected_gaps: list | None = None) -> dict:
+                            protected_gaps: list | None = None,
+                            pace_scale: float = 1.0) -> dict:
     """Assemble a Captions-style seeded timeline project from a style pack."""
     main_id = _uid_short()
     grade = _clip_color_from_pack(pack)
@@ -24293,7 +24306,7 @@ def _build_ai_edit_timeline(job_id: str, t_in: float, t_out: float,
     #
     # Pass the window duration so long edits keep a full accent budget — without
     # it we used to keep only the base ~4 earliest moves and the back half died.
-    budget = _intensity_effect_budget(intensity, t_out - t_in)
+    budget = max(1, int(round(_intensity_effect_budget(intensity, t_out - t_in) * pace_scale)))
     usable = []
     for fx in effects or []:
         try:
@@ -24913,6 +24926,7 @@ def _build_ai_edit_timeline(job_id: str, t_in: float, t_out: float,
             "ken_burns_on_accept": bool(pack.get("photo_match")),
             "hook_pulled": hook_pulled,
             "hook_quote": hook_quote,
+            "hook_ranges": hook_ranges if hook_pulled else None,
             "pauses_held": len(pause_pushes),
             "devices_placed": sum(1 for g in graphic_report if g.get("placed")),
             "devices_unplaced": sum(1 for g in graphic_report if not g.get("placed")),
@@ -26251,9 +26265,23 @@ def _prosody_for(job_id: str, words: list, t_in: float, t_out: float) -> dict | 
     return pr
 
 
+_PROFILE_OF_JOB = object()
+
+
 def _edit_plan_for(job_id: str, t_in: float, t_out: float, pack: dict, intensity: str,
-                   use_llm: bool = True, format: str | None = None) -> dict:
+                   use_llm: bool = True, format: str | None = None,
+                   profile=_PROFILE_OF_JOB) -> dict:
     words = (jobs.get(job_id) or {}).get("words") or []
+    if profile is _PROFILE_OF_JOB:
+        profile = _job_profile(job_id)
+    if profile and (pack or {}).get("graphics_budget") is None:
+        # The look has no opinion on how many graphics; the kind of video does.
+        pack = dict(pack or {}, graphics_budget={"per_minute": profile["graphics_per_min"]})
+
+    def allowed(key: str) -> bool:
+        # The planner's own lower third is the first two words of the hook
+        # with capitals on. Names go on screen from the cast, by rule.
+        return key != "look:lower-third" and type_profile.allows(profile, key)
     spans = edit_engine.classify_spans(words, t_in, t_out)
     if use_llm and os.environ.get("GEMINI_API_KEY"):
         edit_engine.refine_roles_with_llm(spans, _gemini_generate_clip_suggestions)
@@ -26262,9 +26290,13 @@ def _edit_plan_for(job_id: str, t_in: float, t_out: float, pack: dict, intensity
         hints = TASTE.plan_hints()
     except Exception:
         hints = {}
-    return edit_engine.plan_edit(
+    plan = edit_engine.plan_edit(
         words, t_in, t_out, intensity, pack, prosody, hints, spans,
-        format=format or (pack or {}).get("format"))
+        format=format or (pack or {}).get("format") or (profile or {}).get("format"),
+        pace_scale=type_profile.pace_scale(profile), allowed=allowed)
+    if profile:
+        plan["structure"]["profile"] = profile["key"]
+    return plan
 
 
 def _src_to_timeline(t: float, t_in: float, cuts: list) -> float:
@@ -27066,7 +27098,13 @@ def ai_edit_seed():
         except Exception as e:
             return jsonify({"error": f"Could not create clip: {e}"}), 400
 
-    rec = _recommended_cuts_for_words(words, work_in, work_out)
+    # How this kind of video is edited. From the path taken for the source
+    # clip; `profile` in the request names one outright, or "none".
+    profile = _job_profile(source_job_id, data.get("profile"))
+    pace = type_profile.pace_scale(profile)
+    rec = _recommended_cuts_for_words(
+        words, work_in, work_out,
+        **({"max_gap": float(profile["pause_keep_s"])} if profile else {}))
     # Client may send an outline-reviewed subset of cuts (Captions "revert" flow).
     raw_cuts = data.get("cuts")
     if isinstance(raw_cuts, list):
@@ -27077,7 +27115,8 @@ def ai_edit_seed():
     if smart:
         plan = _edit_plan_for(work_job_id, work_in, work_out, pack, intensity,
                               use_llm=bool(data.get("use_llm", True)),
-                              format=data.get("format") or data.get("format_type"))
+                              format=data.get("format") or data.get("format_type"),
+                              profile=profile)
         plan = _apply_plan_toggles(plan, _plan_toggles(data))
         timeline = _build_ai_edit_timeline(
             work_job_id, work_in, work_out, pack, intensity, cuts, [],
@@ -27085,6 +27124,10 @@ def ai_edit_seed():
         )
         timeline = _place_plan(timeline, plan, work_job_id, work_in, cuts, intensity,
                                allow_generate=bool(data.get("allow_generate", True)))
+        if _plan_toggles(data)["graphics"]:
+            _place_name_plates(timeline, work_job_id, work_in, work_out, profile,
+                               lambda t: _src_to_timeline(t, work_in, cuts))
+        _note_profile(timeline, profile)
         if pack.get("style"):
             jobs[work_job_id]["style"] = _normalize_caption_style(pack["style"])
             _db_save_job(work_job_id)
@@ -27107,9 +27150,10 @@ def ai_edit_seed():
     # for before.
     device_budget = _pack_device_budget(pack, max(0.0, t_out - t_in))
     try:
-        max_fx = int(data.get("max_effects") or _intensity_effect_budget(intensity, window_dur))
+        max_fx = int(data.get("max_effects")
+                     or max(1, round(_intensity_effect_budget(intensity, window_dur) * pace)))
     except (TypeError, ValueError):
-        max_fx = _intensity_effect_budget(intensity, window_dur)
+        max_fx = max(1, round(_intensity_effect_budget(intensity, window_dur) * pace))
     try:
         total = float(words[-1].get("end", 0) or work_out)
         # Windowed words for the LLM when editing a range of the parent job.
@@ -27180,7 +27224,14 @@ def ai_edit_seed():
         # first time anything on the render side reads them.
         protected_gaps=[g for g in (rec.get("silence_gaps") or [])
                         if g.get("taste_protected")] if apply_cuts else [],
+        pace_scale=pace,
     )
+    hook_ranges = (timeline.get("ai_edit") or {}).get("hook_ranges")
+    _place_name_plates(
+        timeline, work_job_id, work_in, work_out, profile,
+        (lambda t: _tl_map_through_ranges(t, hook_ranges)) if hook_ranges
+        else (lambda t: t - work_in))
+    _note_profile(timeline, profile)
     if purpose:
         timeline["ai_edit"] = dict(timeline.get("ai_edit") or {})
         timeline["ai_edit"]["purpose"] = purpose
@@ -27297,7 +27348,12 @@ def _transcript_with_brief(job_id: str | None, transcript: str, *,
         people = cast_rules.as_prompt_text(_job_cast(job_id))
     except Exception:                            # noqa: BLE001
         people = ""
-    head = "\n\n".join(x for x in (block, people) if x)
+    # And how this kind of video is cut, once a path has been taken for it.
+    try:
+        house = type_profile.as_prompt_text(_job_profile(job_id))
+    except Exception:                            # noqa: BLE001
+        house = ""
+    head = "\n\n".join(x for x in (block, people, house) if x)
     if not head:
         return transcript
     return f"{head}\n\nSPOKEN WORDS:\n{transcript}"
@@ -27614,6 +27670,212 @@ def cast_make(job_id: str):
         name = " ".join(str(name).split())[:60]
     return jsonify({"cast": _cast_for_page(
         _make_cast(job_id, force=bool(data.get("force")), main_name=name))})
+
+
+# ---- How each kind of video is edited --------------------------------------
+#
+# One profile per path (type_profile.py). What a person changed is kept in
+# one small file for the whole app, so "my interviews are calm and everyone
+# gets a name plate" is said once.
+
+def _type_profiles_path() -> Path:
+    return UPLOAD_DIR / "type_profiles.json"
+
+
+def _type_profile_changes() -> dict:
+    try:
+        data = json.loads(_type_profiles_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _type_profile(key: str | None) -> dict | None:
+    return type_profile.resolve(key, _type_profile_changes().get(key or ""))
+
+
+def _job_origin(job_id: str | None) -> tuple[str | None, float]:
+    """The clip a chopped piece was cut from, and where in it the piece starts."""
+    try:
+        d = json.loads((UPLOAD_DIR / f"{job_id}_from.json").read_text(encoding="utf-8"))
+        src = str(d.get("source") or "")
+        if src and src in jobs:
+            return src, float(d.get("in") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return job_id, 0.0
+
+
+def _job_profile(job_id: str | None, asked=None) -> dict | None:
+    """How this video is edited: the path taken for it, else what it was found to be.
+
+    None for a video nobody has looked at, which then gets exactly the edit
+    it always got. `asked` is a profile named in a request, or "none".
+    """
+    if asked is not None:
+        asked = str(asked).strip().lower()
+        if asked in ("none", "off"):
+            return None
+        if asked in type_profile.DEFAULTS:
+            return _type_profile(asked)
+    if not job_id:
+        return None
+    src, _ = _job_origin(job_id)
+    rec = _job_path_verdict(src) or {}
+    key = type_profile.key_for((rec.get("chosen") or {}).get("template"),
+                               (rec.get("verdict") or {}).get("kind"))
+    return _type_profile(key) if key else None
+
+
+# A video with no profile still has people in it. Their names go up the
+# same way; only who and which look are left at the defaults.
+_BARE_PLATES = {"rules_on": ("name_plate",), "plate_who": "everyone",
+                "plate_look": type_profile.DEFAULT_PLATE_LOOK}
+
+
+def _name_plates_for(job_id: str, t_in: float, t_out: float, profile: dict | None) -> list[dict]:
+    """Whose name goes up, and when, in this job's own seconds."""
+    src, off = _job_origin(job_id)
+    try:
+        cast = _job_cast(src)
+    except Exception:                            # noqa: BLE001
+        cast = None
+    if not cast:
+        return []
+    words = (jobs.get(src) or {}).get("words") or []
+    plates = type_profile.name_plates(profile or _BARE_PLATES, cast, words,
+                                      t_in + off, t_out + off)
+    for p in plates:
+        p["at"] = round(p["at"] - off, 2)
+    return plates
+
+
+def _place_name_plates(timeline: dict, job_id: str, t_in: float, t_out: float,
+                       profile: dict | None, to_out) -> list[dict]:
+    """Put each found name on screen where its person first speaks.
+
+    `to_out` turns the job's seconds into the timeline's. Every name comes
+    back with what happened to it, so one that could not be drawn is said
+    rather than missing.
+    """
+    report = []
+    look = (profile or _BARE_PLATES).get("plate_look") or type_profile.DEFAULT_PLATE_LOOK
+    for plate in _name_plates_for(job_id, t_in, t_out, profile):
+        row = {"name": plate["name"], "title": plate["title"], "how": plate["how"],
+               "placed": False}
+        start = to_out(plate["at"])
+        if start is None:
+            row["why"] = "the stretch it belonged to is not in this edit"
+            report.append(row)
+            continue
+        try:
+            info = _make_animation(
+                look, timeline, plate["seconds"], freehand=False,
+                # Both spellings: the Remotion plate and the Hyperframes ones
+                # name the same two lines differently, and each look keeps
+                # only the keys it declared.
+                content={"personName": plate["name"], "title": plate["title"],
+                         "name": plate["name"], "role": plate["title"]})
+            clip = _device_overlay_clip(info, max(0.0, float(start)))
+        except Exception as e:                   # noqa: BLE001
+            # The animated plate could not be made here. The name still
+            # goes up, as plain type the renderer always has, and the row
+            # says so -- a missing name is worse than a plain one.
+            timeline["tracks"].setdefault("text", []).append(
+                _plain_name_plate(timeline, plate, max(0.0, float(start))))
+            row.update(placed=True, at=round(max(0.0, float(start)), 2),
+                       drawn_as="plain text",
+                       why=f"the {look} look could not be made ({str(e)[:120] or type(e).__name__})")
+            report.append(row)
+            continue
+        clip["name_plate"] = {"name": plate["name"], "title": plate["title"]}
+        timeline["tracks"]["overlay"].append(clip)
+        row.update(placed=True, at=round(max(0.0, float(start)), 2), drawn_as=look)
+        report.append(row)
+    if report:
+        timeline["tracks"]["overlay"].sort(key=lambda c: float(c.get("start") or 0))
+        timeline["ai_edit"] = dict(timeline.get("ai_edit") or {}, name_plates=report)
+    return report
+
+
+def _plain_name_plate(timeline: dict, plate: dict, start: float) -> dict:
+    """A name and a line under it as a title clip, clear of the captions."""
+    style = timeline.get("style") or {}
+    try:
+        cap_y = float(style.get("position_y") or 82.0) / 100.0
+    except (TypeError, ValueError):
+        cap_y = 0.82
+    # Captions low on the screen: sit above them. Captions elsewhere: the
+    # usual lower-third line.
+    y = round(max(0.12, cap_y - 0.16), 3) if cap_y >= 0.6 else 0.82
+    text = plate["name"] + (f"\n{plate['title']}" if plate.get("title") else "")
+    return {
+        "id": _uid_short(), "text": text, "start": round(start, 3),
+        "out": round(start + float(plate.get("seconds") or 4.0), 3),
+        "x": 0.5, "y": y, "size": 52, "color": "#FFFFFF",
+        "font": str(style.get("font_name") or "Anton"),
+        "bg_enabled": True, "bg_color": "#000000", "bg_opacity": 0.55,
+        "outline_color": "#000000", "outline_width": 0, "shadow": 0,
+        "bold": True, "align": 2, "anim": "slideup",
+        "name_plate": {"name": plate["name"], "title": plate.get("title") or ""},
+    }
+
+
+def _note_profile(timeline: dict, profile: dict | None) -> None:
+    if profile:
+        timeline["ai_edit"] = dict(timeline.get("ai_edit") or {}, profile={
+            "key": profile["key"], "label": profile["label"], "pace": profile["pace"]})
+
+
+def _name_plate_looks() -> list[dict]:
+    """The looks a name plate can wear: ones that take a name and a line under it."""
+    out = [{"look": type_profile.DEFAULT_PLATE_LOOK, "title": "Name tag"}]
+    try:
+        for rec in _hyperframes_recipes():
+            fields = rec.get("fields") or {}
+            if "name" in fields and "role" in fields and rec.get("words"):
+                phrase = rec["words"][0]
+                out.append({"look": phrase,
+                            "title": phrase.replace(" lower third", "").capitalize()})
+    except Exception:                            # noqa: BLE001
+        pass
+    return out
+
+
+def _type_profiles_for_page() -> dict:
+    return {
+        "profiles": {k: type_profile.for_page(_type_profile(k)) for k in type_profile.KEYS},
+        "paces": type_profile.PACE_WORDS,
+        "plate_who": type_profile.PLATE_WHO,
+        "plate_looks": _name_plate_looks(),
+        "caption_looks": [{"key": k, "name": v.get("name") or k}
+                          for k, v in CAPCUT_TEMPLATES.items()],
+    }
+
+
+@app.route("/type-profiles", methods=["GET"])
+def type_profiles_get():
+    return jsonify(_type_profiles_for_page())
+
+
+@app.route("/type-profiles/<key>", methods=["POST"])
+def type_profiles_set(key):
+    """Change how one kind of video is edited. Body: the fields to change, or {reset: true}."""
+    if key not in type_profile.DEFAULTS:
+        return jsonify({"error": "Unknown kind of video"}), 404
+    data = request.get_json(silent=True) or {}
+    changes = _type_profile_changes()
+    if data.get("reset"):
+        changes.pop(key, None)
+    else:
+        changes[key] = {**type_profile.clean_changes(changes.get(key)),
+                        **type_profile.clean_changes(data)}
+    try:
+        _type_profiles_path().write_text(json.dumps(changes, ensure_ascii=False),
+                                         encoding="utf-8")
+    except OSError as e:
+        return jsonify({"error": str(e)[:200]}), 500
+    return jsonify({"status": "ok", "profile": type_profile.for_page(_type_profile(key))})
 
 
 def _clips_together_path(job_ids: list) -> Path:

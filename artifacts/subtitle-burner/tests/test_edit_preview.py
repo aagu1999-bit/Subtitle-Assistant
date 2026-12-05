@@ -162,8 +162,17 @@ def test_a_format_is_what_makes_named_looks_appear(app_mod, previewable):
     assert not looks_without, (
         "a pack with no format now places named looks -- if formats were "
         "wired up, delete this test")
-    assert any(str(s["treatment"]).startswith("look:") for s in b["shots"]), (
+    # The format's one look in a clip this short is the lower third, and
+    # that one is no longer the planner's to place: it used to carry the
+    # first two words of the hook as a "name". Names now go up from the
+    # people found in the words (type_profile.name_plates). So the engine
+    # still reaches MOTION_PACKS, and the app keeps that treatment out.
+    words = app_mod.jobs[previewable]["words"]
+    engine = app_mod.edit_engine.plan_edit(words, 0.0, 18.0, "med", with_fmt)
+    assert any(str(r["treatment"]).startswith("look:") for r in engine["structure"]["spans"]), (
         "declaring a format no longer reaches MOTION_PACKS")
+    assert not any(s["treatment"] == "look:lower-third" for s in b["shots"]), (
+        "the planner is inventing a name plate from the hook again")
 
 
 # ---- the route --------------------------------------------------------------

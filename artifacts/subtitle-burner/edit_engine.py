@@ -653,8 +653,12 @@ def suggest_device(text: str) -> dict:
 def plan_edit(words: list, t_in: float, t_out: float, intensity: str = "med",
               style_pack: dict | None = None, prosody: dict | None = None,
               taste: dict | None = None, spans: list | None = None,
-              format: str | None = None) -> dict:
+              format: str | None = None, pace_scale: float = 1.0,
+              allowed=None) -> dict:
     """Pick a treatment for every span. Returns {"structure", "style"}.
+
+    *pace_scale* and *allowed* come from the profile of the kind of video
+    this is: how much happens, and a yes/no for each treatment key.
 
     *taste* may carry {"avoid": [treatment keys], "prefer": [...]} learned from
     the user's past corrections; avoided keys are skipped when an alternative
@@ -679,7 +683,7 @@ def plan_edit(words: list, t_in: float, t_out: float, intensity: str = "med",
     state = VarietyState()
     total = max(0.5, t_out - t_in)
     # Treatment budget: about one visual beat every 7s at medium, scaled.
-    budget = max(1, int(round(total / 7.0 * density)))
+    budget = max(1, int(round(total / 7.0 * density * max(0.1, float(pace_scale or 1.0)))))
     if pace == "fast":
         budget += 1
     used = 0
@@ -722,6 +726,8 @@ def plan_edit(words: list, t_in: float, t_out: float, intensity: str = "med",
         must = span["role"] in ("hook", "thesis")
         if dur >= 0.6 and (used < budget or must):
             for key in cand:
+                if allowed is not None and not allowed(key):
+                    continue
                 if key in avoid and len(cand) > 1:
                     continue
                 dev_kind = key.split(":", 1)[1] if key.startswith("device:") else (

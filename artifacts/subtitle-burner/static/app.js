@@ -9222,6 +9222,99 @@ function openTemplateSetup(key, opts) {
   return true;
 }
 
+// ---- How this kind of video is edited --------------------------------------
+// One profile per template, kept on the server for every video of that kind:
+// pace, caption look, who gets a name plate, and which cues earn a graphic.
+let _tplProfiles = null;
+let _tplProfileOpen = false;
+
+async function _tplLoadProfiles(force) {
+  if (_tplProfiles && !force) return _tplProfiles;
+  try {
+    const r = await fetch("/type-profiles");
+    const data = await r.json();
+    if (r.ok && data && data.profiles) _tplProfiles = data;
+  } catch (e) { /* the setup works without it */ }
+  return _tplProfiles;
+}
+
+function _tplProfileSummary(p) {
+  const on = p.rules.filter((r) => r.on);
+  const plates = on.some((r) => r.id === "name_plate");
+  const cues = on.filter((r) => r.id !== "name_plate").length;
+  return [p.pace.charAt(0).toUpperCase() + p.pace.slice(1) + " pace",
+    plates ? "name plates on" : "no name plates",
+    cues + (cues === 1 ? " graphic cue" : " graphic cues")].join(" · ");
+}
+
+function _tplProfileHtml(all, p) {
+  const esc = _recapEsc;
+  const opt = (v, t, cur) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(t)}</option>`;
+  const plates = p.rules.some((r) => r.id === "name_plate" && r.on);
+  let h = `<details${_tplProfileOpen ? " open" : ""}><summary>` +
+    `<span class="tpl-profile-title">How ${/^[aeiou]/i.test(p.label) ? "an" : "a"} ${esc(p.label.toLowerCase())} video is edited</span>` +
+    `<span class="tpl-profile-sum">${esc(_tplProfileSummary(p))}</span></summary>`;
+  h += `<div class="tpl-profile-body">`;
+  h += `<div class="tpl-profile-note">${p.notes.map(esc).join(" ")}</div>`;
+  h += `<div class="tpl-profile-head">Cadence</div>` +
+    `<div class="tpl-profile-row"><label>Pace</label><select data-prof="pace">` +
+    Object.entries(all.paces).map(([v, t]) => opt(v, t, p.pace)).join("") + `</select></div>` +
+    `<div class="tpl-profile-row"><label>Longest pause left in</label>` +
+    `<input type="number" data-prof="pause_keep_s" min="0.25" max="3" step="0.05" value="${p.pause_keep_s}"><span class="unit">seconds</span></div>` +
+    `<div class="tpl-profile-row"><label>Graphics, at most</label>` +
+    `<input type="number" data-prof="graphics_per_min" min="0" max="12" step="0.5" value="${p.graphics_per_min}"><span class="unit">a minute</span></div>`;
+  h += `<div class="tpl-profile-head">Branding</div>` +
+    `<div class="tpl-profile-row"><label>Caption look</label><select data-prof="caption_look">` +
+    opt("", "Leave as it is", p.caption_look) +
+    all.caption_looks.map((c) => opt(c.key, c.name, p.caption_look)).join("") + `</select></div>` +
+    `<div class="tpl-profile-row"><label>Name plates for</label><select data-prof="plate_who"${plates ? "" : " disabled"}>` +
+    Object.entries(all.plate_who).map(([v, t]) => opt(v, t, p.plate_who)).join("") + `</select></div>` +
+    `<div class="tpl-profile-row"><label>Name plate style</label><select data-prof="plate_look"${plates ? "" : " disabled"}>` +
+    all.plate_looks.map((l) => opt(l.look, l.title, p.plate_look)).join("") + `</select></div>`;
+  h += `<div class="tpl-profile-head">When a graphic belongs</div><ul class="tpl-profile-rules">` +
+    p.rules.map((r) => `<li><label><input type="checkbox" data-prof-rule="${esc(r.id)}"${r.on ? " checked" : ""}>` +
+      `<span><b>${esc(r.name)}</b><em>${esc(r.when)}</em></span></label></li>`).join("") + `</ul>`;
+  h += `<div class="tpl-profile-foot"><span>Kept for every ${esc(p.label.toLowerCase())} video from now on.</span>` +
+    (p.changed.length ? `<button type="button" class="tpl-from-back" data-prof-reset>Back to the defaults</button>` : "") +
+    `</div></div></details>`;
+  return h;
+}
+
+async function _tplShowProfile(key) {
+  const host = $("tplProfile");
+  if (!host) return;
+  const all = await _tplLoadProfiles();
+  // The window may have moved on while the profiles were being fetched.
+  if (!all || !all.profiles[key] || _tplSetupKey !== key || !$("tplProfile")) return;
+  const p = all.profiles[key];
+  host.innerHTML = _tplProfileHtml(all, p);
+  const det = host.querySelector("details");
+  if (det) det.ontoggle = () => { _tplProfileOpen = det.open; };
+  const save = async (body) => {
+    try {
+      const r = await fetch("/type-profiles/" + key, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await r.json();
+      if (r.ok && data.profile) all.profiles[key] = data.profile;
+    } catch (e) { /* shown as unchanged on the redraw */ }
+    _tplShowProfile(key);
+  };
+  host.querySelectorAll("[data-prof]").forEach((el) => {
+    el.onchange = () => save({ [el.dataset.prof]: el.type === "number" ? Number(el.value) : el.value });
+  });
+  host.querySelectorAll("[data-prof-rule]").forEach((el) => {
+    el.onchange = () => save({
+      rules_on: Array.from(host.querySelectorAll("[data-prof-rule]"))
+        .filter((c) => c.checked).map((c) => c.dataset.profRule),
+    });
+  });
+  const reset = host.querySelector("[data-prof-reset]");
+  if (reset) reset.onclick = () => save({ reset: true });
+}
+
 function closeTemplateSetup() {
   if (_tplSetupBusy) {
     if (!confirm("An upload is still running. Close anyway?")) return;
@@ -9288,8 +9381,10 @@ function _tplRenderSetupBody() {
     if (f.hint) html += `<div class="hint">${f.hint}</div>`;
     html += `</div>`;
   });
+  if (_tplSetupKey !== "auto") html += `<div id="tplProfile" class="tpl-profile"></div>`;
   host.innerHTML = html;
   _tplRenderFileList();
+  _tplShowProfile(_tplSetupKey);
 
   const back = $("tplFromBack");
   if (back) back.onclick = () => _tplReopenVerdict();
@@ -9541,6 +9636,16 @@ async function runTemplateBuild() {
     }
     cfg.job_ids = jobIds;
     _tplSaveCfg(key, cfg);
+    // The kind of video this is being made as decides how it is edited, so
+    // a template opened straight from the gallery says so as well. One
+    // reached through "Start with your video" has already said it.
+    if (!_tplSetupFrom) {
+      fetch("/suggest-path/choose", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ template: key, job_ids: jobIds, recommended: false }),
+      }).catch(() => { /* the edit does not wait on it */ });
+    }
     if (spec.perFile && Array.isArray(cfg.speakers)) {
       // "Who is this?" used to be collected and then dropped. It is now the
       // name the clip is labelled with and the name the AI is told to use.
@@ -9925,6 +10030,10 @@ function _tplHandOff(key, cfg) {
         // A piece (Recap, Interviews, Compilation) opens that window alone.
         if (route.piece && typeof showStudioPiece === "function") showStudioPiece(route.piece);
         else if (typeof setActiveTab === "function") setActiveTab(route.tab || "editor");
+        const look = ((_tplProfiles && _tplProfiles.profiles[key]) || {}).caption_look;
+        if (look && typeof applyCapcutTemplateToUi === "function") {
+          try { applyCapcutTemplateToUi(look); } catch (e) { /* the edit still opens */ }
+        }
         if (route.tab === "editor" && typeof window.openTimelineEditor === "function") {
           return window.openTimelineEditor(jobId);
         }
