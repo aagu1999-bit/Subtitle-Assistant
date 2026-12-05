@@ -21416,6 +21416,9 @@ def _load_hyperframes_recipes() -> tuple:
         fields = hyperframes_slots.fields_for(name)
         if fields:
             rec["fields"] = fields
+        if name in hyperframes_slots.LOOKS:
+            # Also the arrow, which has nothing to type but still ships on
+            # a demo backdrop that has to come off before it is an overlay.
             rec["slots"] = name
         recs.append(rec)
         seen.add(rel)
@@ -22763,7 +22766,7 @@ def _make_hyperframes_look(rec: dict, description: str, timeline: dict | None,
     # What was typed, through the same gate a Remotion look uses. Kept so the
     # panel can show it back: without it the clip only knows its prose.
     named = _look_content(rec, content)
-    if not named and rec.get("slots"):
+    if not named and rec.get("slots") and rec.get("fields"):
         # `/lt clean bar "Ada Onyekaba"`: the one quoted phrase is the first
         # thing the look says. Nothing else is read out of the prose.
         said = _quoted_look_text(description, "")

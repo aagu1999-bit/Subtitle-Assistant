@@ -7,6 +7,7 @@ in the HTML, with nothing able to change it. These pin the rewriting, and
 still there.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -39,11 +40,25 @@ def test_every_place_it_points_at_exists(name):
     assert hs.check(_page(name), name) == []
 
 
-def test_every_overlay_with_words_is_covered():
-    """Captions play a transcript-shaped sample and the arrow has no words."""
+def test_every_overlay_is_covered():
+    """Only the captions are left alone: they play a transcript-shaped sample."""
     left_out = sorted(n for n in _targets()
                       if n not in hs.LOOKS and not n.startswith("caption-"))
-    assert left_out == ["hw-arrow"], f"overlays still drawing their sample: {left_out}"
+    assert left_out == [], f"overlays still drawing their sample: {left_out}"
+
+
+@pytest.mark.parametrize("name,stage", [
+    ("hw-arrow", "hw-ar-scene"), ("hw-box-label", "hw-bx-scene"),
+    ("hw-callout-circle", "hw-co-scene")])
+def test_the_demo_backdrop_never_reaches_the_video(name, stage):
+    """These ship as a self-preview: the drawing on a full-frame gradient.
+    As an overlay that gradient covered the whole clip."""
+    marker = f'<div id="{stage}"'
+    assert marker in _page(name), "the stage moved; this checks nothing"
+    for values in ({}, {"label": "this one"}):
+        page, _ = hs.apply(_page(name), name, values)
+        assert marker not in page
+        assert "point at things" not in page and ">subject<" not in page
 
 
 @pytest.mark.parametrize("name,sample", [
@@ -53,7 +68,8 @@ def test_every_overlay_with_words_is_covered():
     ("tiktok-follow", "1,999 followers"), ("yt-lower-third", "82.2K subscribers"),
     ("x-post", "Prompt to replace this text"), ("x-post", "10.9K"),
     ("x-post", "#YourHashtag"), ("x-post", "11.0K"),
-    ("reddit-post", "u/placeholder_user"), ("reddit-post", "4.3k"),
+    ("reddit-post", "u/placeholder_user"), ("reddit-post", "4.3k"), ("reddit-post", "328"),
+    ("macos-notification", "HF\n"),
     ("macos-notification", "Prompt to replace this title"),
     ("spotify-card", "HeyGen"), ("lower-third-bild", "BILD EXKLUSIV"),
     ("yt-comment-card", "@pixelwaves"), ("news-ticker", "Rendering queues"),
@@ -88,6 +104,21 @@ def test_nothing_typed_looks_unfilled_rather_than_like_someone_else():
     assert "Maya" not in page
 
 
+@pytest.mark.parametrize("name,field", [
+    ("instagram-follow", "name"), ("tiktok-follow", "name"), ("yt-lower-third", "channel")])
+def test_the_profile_circle_is_not_the_registrys_own_logo(name, field):
+    """assets/avatar.jpg is the component maker's logo. It was being drawn
+    on a follow card carrying somebody else's name."""
+    assert 'src="assets/avatar.jpg"' in _page(name), "the sample moved; this checks nothing"
+    page, _ = hs.apply(_page(name), name, {field: "onyx tennis"})
+    assert "avatar.jpg" not in page
+    img = re.search(r'<img\b[^>]*class="avatar"[^>]*>', page).group(0)
+    assert 'src="data:image/svg+xml' in img and "%3EO%3C" in img, "no initial in the circle"
+    assert 'alt=""' in img
+    blank, _ = hs.apply(_page(name), name, {})
+    assert "avatar.jpg" not in blank
+
+
 def test_a_count_is_never_made_up():
     """No ghost on a number: an unfilled card shows no follower count."""
     page, _ = hs.apply(_page("instagram-follow"), "instagram-follow", {})
@@ -110,6 +141,13 @@ def test_typed_text_cannot_break_out_of_the_page():
                                {"headline": "it's <b>"})
     assert "it's <b>" not in page, "a quote or a tag reached an attribute unescaped"
     assert variables["TXT_MAIN_1_Line"] == "it's <b>"
+
+
+def test_the_app_icon_carries_the_apps_letters_not_the_registrys():
+    page, _ = hs.apply(_page("macos-notification"), "macos-notification", {"app": "EO Run Club"})
+    assert re.search(r">\s*ER\s*</text>", page)
+    blank, _ = hs.apply(_page("macos-notification"), "macos-notification", {})
+    assert re.search(r">\s*</text>", blank), "an unfilled notification still shows letters"
 
 
 def test_a_composition_that_reads_variables_gets_them():
@@ -223,9 +261,17 @@ def test_a_quoted_phrase_is_the_first_thing_it_says(app_mod, stub_hf):
 
 
 def test_a_look_with_no_slots_renders_its_own_file(app_mod, stub_hf):
-    rec = next(r for r in app_mod._hyperframes_recipes() if r["id"] == "HwArrow")
-    app_mod._make_hyperframes_look(rec, "hw arrow", {}, None)
+    rec = next(r for r in app_mod._hyperframes_recipes() if r["id"] == "CaptionHighlight")
+    app_mod._make_hyperframes_look(rec, "caption highlight", {}, None)
     assert stub_hf["file"] == rec["file"]
+
+
+def test_the_arrow_has_nothing_to_type_but_still_loses_its_backdrop(app_mod, stub_hf, client):
+    rec = next(r for r in app_mod._hyperframes_recipes() if r["id"] == "HwArrow")
+    assert "fields" not in rec and rec["slots"] == "hw-arrow"
+    app_mod._make_hyperframes_look(rec, 'hw arrow "ignored"', {}, None)
+    assert "hw-ar-scene\"" not in stub_hf["page"]
+    assert client.get("/looks/fields?engine=hyperframes&id=HwArrow").get_json()["editable"] is False
 
 
 def test_render_refuses_what_it_cannot_do(client, stub_hf, app_mod, monkeypatch):

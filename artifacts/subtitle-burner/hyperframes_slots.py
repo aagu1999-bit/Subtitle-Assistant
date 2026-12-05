@@ -36,6 +36,7 @@ import hashlib
 import html as _html
 import json
 import re
+import urllib.parse
 
 # ---- where things are ---------------------------------------------------------
 #
@@ -53,6 +54,12 @@ import re
 
 def _text(max_len: int, ghost: str = "", *patches) -> dict:
     return {"type": "text", "max": max_len, "ghost": ghost, "at": list(patches)}
+
+
+def _initials(name) -> str:
+    """'EO Run Club' -> 'ER'. Nothing given, nothing drawn."""
+    words = [w for w in re.split(r"[^0-9A-Za-z]+", str(name or "")) if w]
+    return "".join(w[0] for w in words[:2]).upper()
 
 
 def _lower_third(name_id: str = "lt-name", role_id: str = "lt-role") -> dict:
@@ -135,6 +142,7 @@ LOOKS: dict[str, dict] = {
         "title": _text(120, "Your post title", ("cls", "post-title", 0)),
         "body": _text(240, "", ("cls", "post-body", 0)),
         "votes": _text(8, "", ("id", "vote-count"), ("lit", "4.3k")),
+        "comments": _text(8, "", ("raw", "<span>328</span>", "<span>{}</span>")),
     }},
     "spotify-card": {"fields": {
         "track": _text(40, "Your track", ("id", "track-name")),
@@ -144,7 +152,9 @@ LOOKS: dict[str, dict] = {
         "app": _text(24, "App name", ("cls", "app-name", 0)),
         "title": _text(60, "Your notification", ("cls", "notification-title", 0)),
         "body": _text(140, "", ("cls", "notification-body", 0)),
-    }},
+    },
+        # The letters on the app icon were the registry's own initials.
+        "derived": [(("raw", "              HF\n", "              {}\n"), "app", _initials)]},
     "yt-comment-card": {"fields": {
         "comments": {
             "type": "rows", "max_rows": 3, "required": ("username", "text"),
@@ -166,8 +176,17 @@ LOOKS: dict[str, dict] = {
     "hw-write-title": _handwritten("text", "your words here", 40),
     "hw-text-cloud": _handwritten("text", "your words here", 60),
     "hw-path-text": _handwritten("text", "your words here", 60),
-    "hw-box-label": {"fields": {"label": _text(24, "Label", ("js", "label"))}},
-    "hw-callout-circle": {"fields": {"label": _text(24, "look here", ("js", "label"))}},
+    # These three ship as a "self-preview": the drawing over a full-frame
+    # gradient, and for the callout a grey box reading "subject" standing in
+    # for whatever you would circle. Rendered as an overlay that stage covers
+    # the whole video, so it is taken out every time.
+    "hw-box-label": {"fields": {"label": _text(24, "Label", ("js", "label"))},
+                     "always": [('<div id="hw-bx-scene"></div>', "")]},
+    "hw-callout-circle": {"fields": {"label": _text(24, "look here", ("js", "label"))},
+                          "always": [('<div id="hw-co-scene"></div>', ""),
+                                     ('<div id="hw-co-target">subject</div>',
+                                      '<div id="hw-co-target" style="background:none"></div>')]},
+    "hw-arrow": {"fields": {}, "always": [('<div id="hw-ar-scene"><span>point at things</span></div>', "")]},
 }
 
 # The app's own title page already reads `text` as a variable, so it only
@@ -293,6 +312,9 @@ def _put(page: str, patch: tuple, value) -> tuple[str, bool]:
     if kind == "js":
         new, n = _js_prop(patch[1]).subn(lambda m: m.group(1) + _js(str(value)), page)
         return new, n > 0
+    if kind == "raw":
+        # A piece of markup with no id or class to find it by.
+        return page.replace(patch[1], patch[2].format(_html.escape(str(value), quote=False))), patch[1] in page
     if kind == "lit":
         old = json.dumps(patch[1], ensure_ascii=False)
         return page.replace(old, _js(str(value))), old in page
@@ -307,7 +329,20 @@ def _empty(spec: dict):
     return [] if spec.get("type") in ("lines", "rows") else ""
 
 
-_AVATAR_ALT = re.compile(r'(<img\b[^>]*?\salt=")[^"]*(")')
+_AVATAR = re.compile(r'<img\b[^>]*\bclass="avatar"[^>]*>')
+
+
+def _initial_avatar(tag: str, name) -> str:
+    """The same <img>, showing a plain circle with the name's first letter."""
+    letter = next((ch for ch in str(name or "") if ch.isalnum()), "").upper()
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+           '<rect width="100" height="100" fill="#8A8F98"/>'
+           '<text x="50" y="50" dy=".35em" text-anchor="middle" '
+           'font-family="Arial, Helvetica, sans-serif" font-size="48" '
+           f'font-weight="700" fill="#FFFFFF">{_html.escape(letter)}</text></svg>')
+    src = "data:image/svg+xml;utf8," + urllib.parse.quote(svg)
+    tag = re.sub(r'\ssrc="[^"]*"', lambda _m: f' src="{src}"', tag, count=1)
+    return re.sub(r'\salt="[^"]*"', ' alt=""', tag, count=1)
 
 
 def apply(page: str, name: str, values: dict | None) -> tuple[str, dict]:
@@ -322,9 +357,10 @@ def apply(page: str, name: str, values: dict | None) -> tuple[str, dict]:
         return page, {}
     given = {k: v for k, v in (values or {}).items() if k in look["fields"]}
     variables: dict = {}
-    # The profile picture is a file the registry never shipped, so the browser
-    # draws its alt text in the circle instead: the sample's name again.
-    page = _AVATAR_ALT.sub(r"\1\2", page)
+    # The profile picture is the registry's own: its maker's logo, on what
+    # is about to be somebody else's follow card. There is no picture field
+    # here yet, so the circle gets the name's initial instead.
+    page = _AVATAR.sub(lambda m: _initial_avatar(m.group(0), given.get("name") or given.get("channel")), page)
     for key, spec in look["fields"].items():
         if key in given:
             value = given[key]
@@ -337,6 +373,10 @@ def apply(page: str, name: str, values: dict | None) -> tuple[str, dict]:
                 variables[patch[1]] = value
             else:
                 page, _ = _put(page, patch, value)
+    for patch, source, make in look.get("derived", ()):
+        page, _ = _put(page, patch, make(given.get(source)))
+    for old, new in look.get("always", ()):
+        page = page.replace(old, new)
     return page, variables
 
 
@@ -358,4 +398,10 @@ def check(page: str, name: str) -> list[str]:
             _, found = _put(page, patch, probe)
             if not found:
                 missing.append(f"{name}.{key}: {patch!r} not found")
+    for patch, source, _make in look.get("derived", ()):
+        if not _put(page, patch, "P")[1]:
+            missing.append(f"{name}: derived from {source}, {patch!r} not found")
+    for old, _new in look.get("always", ()):
+        if old not in page:
+            missing.append(f"{name}: {old!r} not found")
     return missing

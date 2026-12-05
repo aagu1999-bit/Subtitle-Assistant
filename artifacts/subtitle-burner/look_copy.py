@@ -381,7 +381,7 @@ LOOKS.update({
     "RedditPost": {
         "title": "Reddit post",
         "about": "One post in the style of Reddit.",
-        "more_label": "Author and votes",
+        "more_label": "Author and counts",
         "fields": {
             "subreddit": {"label": "Subreddit", "hint": "Like r/newjersey."},
             "title": {"label": "Post title", "hint": "The big line."},
@@ -389,6 +389,7 @@ LOOKS.update({
             "author": {"label": "Author line",
                        "hint": "Drawn as typed, like u/someone · 3h.", "more": True},
             "votes": {"label": "Votes", "hint": _COUNT, "more": True},
+            "comments": {"label": "Comments", "hint": _COUNT, "more": True},
         },
     },
     "SpotifyCard": {
