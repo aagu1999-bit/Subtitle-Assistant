@@ -2373,8 +2373,16 @@
         sp.textContent = displayWordText(clip, w) + " ";
         sp.dataset.start = w.start;
         sp.dataset.idx = String(abs);
+        // The chip and the rail say who is speaking. Painting every word
+        // in the speaker's colour as well made the transcript itself hard
+        // to read -- several palette colours are dim on this background --
+        // so only a word from a DIFFERENT speaker than the phrase's is
+        // marked, which is the one case the chip cannot show.
         const col = _spkColor(sc, w.speaker);
-        if (col && !cut) sp.style.color = col;
+        if (col && w.speaker && dominantSp && w.speaker !== dominantSp) {
+          sp.classList.add("other-speaker");
+          sp.style.setProperty("--tl-word-spk", col);
+        }
         const bits = [];
         if (w.speaker) bits.push(_spkLabel(w.speaker));
         if (renamed) bits.push("renamed");

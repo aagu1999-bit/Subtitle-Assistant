@@ -1734,12 +1734,12 @@
               <div class="tl-analyze-opts">
 <label style="display:flex;align-items:center;gap:6px;font-size:.82rem;color:#94a3b8">
           Speakers
-          <select id="analyzeMaxSpeakers" title="&quot;Up to N&quot; is a CEILING — it permits 1 to N and the clustering still picks its own number. &quot;Exactly N&quot; forces N, which is the one to use once you know the answer." style="padding:4px 8px;background:#1a1e2a;border:1px solid #2a2f3a;color:#e8eaee;border-radius:6px">
-                <option value="">Auto</option>
+          <select id="analyzeMaxSpeakers" title="Auto sets no limit and lets the analysis count the voices. &quot;Up to N&quot; is a CEILING — it permits 1 to N and the clustering still picks its own number. &quot;Exactly N&quot; forces N, which is the one to use once you know the answer." style="padding:4px 8px;background:#1a1e2a;border:1px solid #2a2f3a;color:#e8eaee;border-radius:6px">
+                <option value="" selected>Auto — count them</option>
                 <option value="2">Up to 2</option>
                 <option value="3">Up to 3</option>
                 <option value="4">Up to 4</option>
-                <option value="6" selected>Up to 6</option>
+                <option value="6">Up to 6</option>
                 <option value="8">Up to 8</option>
                 <option value="exact:2">Exactly 2</option>
                 <option value="exact:3">Exactly 3</option>

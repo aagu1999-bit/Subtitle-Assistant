@@ -241,7 +241,11 @@ body.tl-workspace-focus #tlPropsBtn { display: inline-flex; }
 }
 .tl-phrase-row {
   display: grid;
-  grid-template-columns: 52px 1fr 28px;
+  /* Four children -- time, who, words, cut -- so four columns. There were
+     three, from before the speaker became a control of its own: the chip
+     took the wide column, the words were poured into the 28px one meant for
+     the x, and the x wrapped onto a line by itself. */
+  grid-template-columns: 52px 5.6rem minmax(0, 1fr) 28px;
   gap: 8px;
   align-items: start;
   padding: 8px 6px;
@@ -267,7 +271,11 @@ body.tl-workspace-focus #tlPropsBtn { display: inline-flex; }
 .tl-phrase-text {
   line-height: 1.7;
   min-width: 0;
+  color: #e8eaee;
 }
+/* A word said by someone other than the phrase's speaker keeps that
+   person's colour, so a change of voice mid-phrase is still visible. */
+.tl-tword.other-speaker:not(.cut) { color: var(--tl-word-spk, inherit); }
 .tl-phrase-del {
   border: none;
   background: transparent;
@@ -1656,7 +1664,12 @@ body.tl-workspace-focus #tlPropsBtn { display: inline-flex; }
   font: 600 .68rem/1.5 inherit;
   white-space: nowrap;
   cursor: pointer;
-  max-width: 11ch;
+  /* The column is a fixed width so every phrase starts at the same place,
+     whoever said it; a long name is cut with an ellipsis and read in full
+     from the tooltip or the menu. */
+  justify-self: start;
+  max-width: 100%;
+  margin-right: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1674,7 +1687,10 @@ body.tl-workspace-focus #tlPropsBtn { display: inline-flex; }
 
 .tl-spk-menu {
   position: fixed;
-  z-index: 300;
+  /* Above the workspace modal (12000) and the clip menu (14000). The
+     transcript lives INSIDE that modal on a desktop, so at 300 this menu
+     opened underneath it: the chip took the click and nothing appeared. */
+  z-index: 15000;
   min-width: 13rem;
   max-width: min(18rem, calc(100vw - 24px));
   max-height: min(60vh, 26rem);
