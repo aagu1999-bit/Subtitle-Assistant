@@ -2075,6 +2075,34 @@ header.app-header {
   color: var(--studio-accent, #c8f542); font-size: .76rem; white-space: nowrap;
 }
 .tpl-from-back:hover { text-decoration: underline; }
+/* Videos already in the app, as ticks. */
+.tpl-existing { margin-top: 6px; max-height: 210px; overflow: auto; }
+.tpl-existing-all {
+  display: block; margin: 0 0 5px auto; padding: 0; background: none; border: 0;
+  cursor: pointer; font-size: .74rem; color: var(--studio-accent, #c8f542);
+}
+.tpl-existing-row {
+  display: flex; align-items: center; gap: 9px; width: 100%; margin-bottom: 4px;
+  padding: 7px 9px; text-align: left; cursor: pointer; font-size: .8rem; color: #e8eaee;
+  background: #161a24; border: 1px solid #2a2f3a; border-radius: 8px;
+}
+.tpl-existing-row:hover { border-color: rgba(200, 245, 66, 0.35); }
+.tpl-existing-row.on { border-color: rgba(200, 245, 66, 0.5); background: rgba(200, 245, 66, 0.07); }
+.tpl-existing-row .tick {
+  flex: 0 0 17px; height: 17px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid #3a4150; border-radius: 4px; font-size: .72rem; font-weight: 700;
+  color: var(--studio-accent-ink, #12150a);
+}
+.tpl-existing-row.on .tick { background: var(--studio-accent, #c8f542); border-color: var(--studio-accent, #c8f542); }
+.tpl-existing-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A set of videos, one line each. */
+.tpl-clips { list-style: none; margin: 4px 0 0; padding: 0; }
+.tpl-clips li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 7px 9px; margin-bottom: 4px;
+  background: #161a24; border: 1px solid #2a2f3a; border-radius: 8px; font-size: .8rem;
+}
+.tpl-clips .nm { flex: 1 1 140px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e8eaee; }
+.tpl-clips .kind { color: #94a3b8; font-size: .74rem; }
 .tpl-field { margin-top: 14px; }
 .tpl-field > label { display: block; font-size: .82rem; color: #c8cdd3; margin-bottom: 5px; }
 .tpl-field input[type="text"], .tpl-field input[type="number"],

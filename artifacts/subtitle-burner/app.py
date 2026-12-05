@@ -27456,6 +27456,70 @@ def _clip_facts_for_job(job_id: str) -> tuple[dict, str | None]:
     return facts, why_not
 
 
+def _clips_together_path(job_ids: list) -> Path:
+    key = hashlib.sha1("|".join(sorted(job_ids)).encode("utf-8")).hexdigest()[:20]
+    return UPLOAD_DIR / f"group_{key}_together.json"
+
+
+def _clips_together(job_ids: list) -> tuple[dict | None, str | None]:
+    """Are these clips the same people, or different people?
+
+    One frame from each, shown side by side to the vision model, once per
+    set of clips. Returns (answer, why_not): the answer is None whenever it
+    could not be made, and the set is then described without it.
+    """
+    if len(job_ids) < 2:
+        return None, None
+    store = _clips_together_path(job_ids)
+    try:
+        cached = json.loads(store.read_text(encoding="utf-8"))
+        if isinstance(cached, dict) and cached.get("version") == path_suggest.VERSION:
+            return path_suggest.normalize_together(cached.get("answer")), None
+    except (OSError, ValueError):
+        pass
+    if not _vision_llm_available():
+        return None, "No model that can read pictures is configured."
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    frames, shots = [], []
+    try:
+        for i, jid in enumerate(job_ids, start=1):
+            video_path = find_video_path(jid)
+            if not video_path:
+                continue
+            try:
+                duration = float(_ffprobe_duration(video_path) or 0)
+            except Exception:                    # noqa: BLE001
+                duration = 0.0
+            # A third of the way in: past the settling-in, before the wrap-up.
+            got = qa.extract_keyframes(video_path, [max(0.0, duration * 0.35)], CACHE_DIR,
+                                       f"{jid}_together", ffmpeg=FFMPEG,
+                                       width=CLIP_BRIEF_FRAME_WIDTH)
+            frames.extend(got)
+            if got:
+                shots.append((float(i), Path(got[0]["path"]).read_bytes()))
+        if len(shots) < 2:
+            return None, "Frames could not be read from enough of the clips."
+        try:
+            raw = _gemini_vision_json(path_suggest.together_prompt(len(shots)), shots)
+        except Exception as e:                   # noqa: BLE001
+            return None, str(e)[:200] or type(e).__name__
+    finally:
+        for f in frames:
+            try:
+                Path(f["path"]).unlink()
+            except OSError:
+                pass
+    answer = path_suggest.normalize_together(raw)
+    if answer is None:
+        return None, "The comparison came back in a form that could not be read."
+    try:
+        store.write_text(json.dumps({"version": path_suggest.VERSION, "job_ids": job_ids,
+                                     "answer": answer}, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return answer, None
+
+
 @app.route("/suggest-path", methods=["POST"])
 def suggest_path_endpoint():
     """What these videos are, and what to make of them.
@@ -27465,7 +27529,7 @@ def suggest_path_endpoint():
     takes as long as one vision call; later calls read the stored brief.
     """
     data = request.get_json(silent=True) or {}
-    job_ids = [str(j) for j in (data.get("job_ids") or []) if j][:12]
+    job_ids = list(dict.fromkeys(str(j) for j in (data.get("job_ids") or []) if j))[:12]
     if not job_ids:
         return jsonify({"error": "No videos given"}), 400
     unknown = [j for j in job_ids if j not in jobs]
@@ -27477,10 +27541,14 @@ def suggest_path_endpoint():
         if why_not:
             looked_errors[jid] = why_not
         clips.append(facts)
-    result = path_suggest.suggest(clips)
+    together, together_why = _clips_together(job_ids)
+    if together_why:
+        ai_logger.info(f"path suggestion without a side-by-side look: {together_why}")
+    result = path_suggest.suggest(clips, together)
     result["picture"] = {
         "available": bool(_vision_llm_available()),
         "errors": looked_errors,
+        "together": together_why,
     }
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     for clip in result["clips"]:
@@ -27489,6 +27557,10 @@ def suggest_path_endpoint():
             _path_verdict_path(clip["job_id"]).write_text(json.dumps({
                 "version": path_suggest.VERSION, "made_at": stamp,
                 "verdict": clip.get("verdict"),
+                # What it was found to be as part of a set, when it was
+                # added with others. Kept across a later look on its own.
+                "group": ({"kind": result["detected"]["kind"], "with": job_ids}
+                          if len(job_ids) > 1 else prev.get("group")),
                 # A choice already made survives being looked at again.
                 "chosen": prev.get("chosen"),
             }, ensure_ascii=False), encoding="utf-8")

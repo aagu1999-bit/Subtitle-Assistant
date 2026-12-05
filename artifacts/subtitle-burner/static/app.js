@@ -1021,7 +1021,12 @@ function handleFiles(files) {
   // Photos and big piles of clips are recap material, not something to
   // transcribe. Offer the right door instead of an error the user has to
   // recover from by re-dragging everything.
-  if (_looksLikeRecapDrop(all)) {
+  // A handful of videos on the welcome screen is looked at first (below),
+  // and that look can recommend Recap itself -- so it is not asked here.
+  // Photos, or more than the look takes at once, still get the question.
+  const lookFirst = _onWelcomeScreen() && videos.length === all.length &&
+    videos.length > 0 && videos.length <= TPL_MAX_VIDEOS;
+  if (!lookFirst && _looksLikeRecapDrop(all)) {
     const images = all.length - videos.length;
     const ok = confirm(
       `This looks like recap material — ${all.length} file(s)` +
@@ -1048,22 +1053,22 @@ function handleFiles(files) {
     alert(`Skipping ${skipped.map(f => f.name).join(", ")} — supported formats are ${ACCEPTED_VIDEO_EXT.join(", ")}.`);
   }
 
-  // On the welcome screen nothing has been chosen yet, so one video is a
-  // question -- "what is this, what should I make?" -- not an instruction to
-  // caption it. Answer the question first; every template is still offered
-  // there. Inside the app (the Ingest drop zone) a drop means what it always
-  // meant, and several videos at once still upload as before.
-  if (videos.length === 1 && _onWelcomeScreen() && typeof openTemplateSetup === "function") {
-    const f = videos[0];
-    const item = { kind: "file", file: f, name: f.name };
+  // On the welcome screen nothing has been chosen yet, so a video -- or a
+  // few -- is a question: "what is this, what should I make?", not an
+  // instruction to caption it. Answer the question first; every template is
+  // still offered there. Inside the app (the Ingest drop zone) a drop means
+  // what it always meant.
+  if (videos.length <= TPL_MAX_VIDEOS && _onWelcomeScreen() && typeof openTemplateSetup === "function") {
+    const dropped = videos.map((f) => ({ kind: "file", file: f, name: f.name }));
     const open = document.getElementById("tplSetup");
     if (open && !open.hidden && _tplSetupKey && TEMPLATE_SETUPS[_tplSetupKey]) {
       // A template's window is already up: the drop is for that template.
       if (_tplSetupBusy) return;
-      _tplSetupFiles = TEMPLATE_SETUPS[_tplSetupKey].multi ? _tplSetupFiles.concat([item]) : [item];
+      _tplSetupFiles = TEMPLATE_SETUPS[_tplSetupKey].multi
+        ? _tplSetupFiles.concat(dropped).slice(0, TPL_MAX_VIDEOS) : dropped.slice(0, 1);
       if (document.getElementById("tplSetupFiles")) { _tplRenderFileList(); return; }
     }
-    if (openTemplateSetup("auto", { files: [item], start: true })) return;
+    if (openTemplateSetup("auto", { files: dropped, start: true })) return;
   }
 
   // Large files often fail on Replit as one long POST (proxy timeout → "network error").
@@ -5650,6 +5655,12 @@ function _queueClipFromPlan(c, extras) {
 function renderMultiInterviewJobs() {
   if (!multiJobListEl) return;
   const list = Object.values(jobsById || {}).filter(_jobReadyForMulti);
+  // This list is redrawn every time the jobs list refreshes, which is every
+  // few seconds. Rebuilding it from nothing unticked whatever had been
+  // ticked -- by hand or by a template handing its videos over -- so the
+  // ticks are carried across the redraw.
+  const ticked = new Set(Array.from(multiJobListEl.querySelectorAll(".multi-interview-job"))
+    .filter((b) => b.checked).map((b) => b.value));
   multiJobListEl.innerHTML = "";
   if (!list.length) {
     multiJobListEl.innerHTML = `<p class="muted" style="font-size:.84rem;margin:0">No transcribed videos yet. Upload 2+ interviews on <strong>Ingest</strong>, wait until ready, then refresh.</p>`;
@@ -5663,6 +5674,7 @@ function renderMultiInterviewJobs() {
     cb.type = "checkbox";
     cb.className = "multi-interview-job";
     cb.value = j.job_id;
+    cb.checked = ticked.has(j.job_id);
     const name = document.createElement("span");
     name.style.flex = "1";
     name.textContent = j.filename || j.job_id.slice(0, 8);
@@ -9066,10 +9078,14 @@ const TEMPLATE_SETUPS = {
   // which of the templates below fit, instead of building anything itself.
   auto: {
     title: "\u2728 Start with your video",
-    lead: "Add a video. It is listened to and looked at first, then you choose what to make from it.",
-    multi: false,
+    lead: "Add one video or several. They are listened to and looked at first, then you choose what to make.",
+    multi: true,
     fields: [],
+    // Videos already in the app are listed open, to be ticked, rather than
+    // behind a button: here choosing the footage is the whole of the form.
+    pickOpen: true,
     goLabel: "See what this is \u2192",
+    goLabelMany: "See what these are \u2192",
     busyLabel: "Working\u2026",
   },
   tocamera: {
@@ -9126,6 +9142,9 @@ const TEMPLATE_SETUPS = {
   },
 };
 
+// The server looks at up to this many videos at once.
+const TPL_MAX_VIDEOS = 12;
+
 let _tplSetupKey = null;
 let _tplSetupFiles = [];
 let _tplSetupBusy = false;
@@ -9181,7 +9200,7 @@ function openTemplateSetup(key, opts) {
   if (!box) return false;
   _tplSetupKey = key;
   _tplSetupFiles = Array.isArray(opts.files)
-    ? opts.files.filter(Boolean).slice(0, spec.multi ? 12 : 1) : [];
+    ? opts.files.filter(Boolean).slice(0, spec.multi ? TPL_MAX_VIDEOS : 1) : [];
   _tplSetupPreset = (opts.preset && typeof opts.preset === "object") ? opts.preset : null;
   _tplSetupFrom = opts.from || null;
   _tplSetupBusy = false;
@@ -9220,7 +9239,7 @@ function _tplRenderSetupBody() {
   let html = "";
   if (_tplSetupFrom) {
     html += `<div class="tpl-from">` +
-      `<span>Suggested for this video` +
+      `<span>Suggested for ${_tplSetupFiles.length > 1 ? "these videos" : "this video"}` +
       (_tplSetupFrom.label ? ` \u2014 <b>${_recapEsc(_tplSetupFrom.label)}</b>` : "") +
       `. The numbers below are a starting point; change anything.</span>` +
       (_tplLastVerdict ? `<button type="button" class="tpl-from-back" id="tplFromBack">\u2190 Other options</button>` : "") +
@@ -9236,10 +9255,12 @@ function _tplRenderSetupBody() {
   // Footage already in the app should never have to be uploaded twice. These
   // are transcribed already, so picking one skips the wait entirely.
   if (ready.length) {
+    const open = !!spec.pickOpen;
     html += `<button type="button" class="btn btn-secondary btn-sm" id="tplUseExisting" ` +
       `style="margin-top:7px;font-size:.78rem;width:100%">` +
-      `\u21bb Use a clip already in the app (${ready.length})</button>` +
-      `<div id="tplExistingList" hidden style="margin-top:6px"></div>`;
+      (open ? `Already in the app (${ready.length}) \u2014 tick the ones to use`
+            : `\u21bb Use a clip already in the app (${ready.length})`) + `</button>` +
+      `<div id="tplExistingList" class="tpl-existing"${open ? "" : " hidden"}></div>`;
   }
   html += `<ul class="tpl-files" id="tplSetupFiles"></ul></div>`;
 
@@ -9272,30 +9293,12 @@ function _tplRenderSetupBody() {
     useEx.onclick = () => {
       const box = $("tplExistingList");
       if (!box) return;
-      const open = box.hasAttribute("hidden");
-      if (!open) { box.setAttribute("hidden", ""); return; }
-      box.removeAttribute("hidden");
-      box.innerHTML = "";
-      _tplExistingClips().forEach((c) => {
-        const already = _tplSetupFiles.some((f) => f.kind === "job" && f.job_id === c.job_id);
-        const row = document.createElement("button");
-        row.type = "button";
-        row.className = "btn btn-secondary btn-sm";
-        row.style.cssText = "display:flex;width:100%;text-align:left;gap:8px;margin-bottom:4px;font-size:.78rem;padding:6px 8px";
-        row.disabled = already;
-        row.innerHTML = `<span>${already ? "\u2713" : "\uff0b"}</span>` +
-          `<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${_recapEsc(c.name)}</span>` +
-          `<span class="muted" style="font-size:.7rem">transcribed</span>`;
-        row.onclick = () => {
-          const item = { kind: "job", job_id: c.job_id, name: c.name };
-          _tplSetupFiles = spec.multi ? _tplSetupFiles.concat([item]) : [item];
-          _tplRenderFileList();
-          box.setAttribute("hidden", "");
-        };
-        box.appendChild(row);
-      });
+      if (box.hasAttribute("hidden")) box.removeAttribute("hidden");
+      else box.setAttribute("hidden", "");
+      _tplRenderExistingList();
     };
   }
+  _tplRenderExistingList();
 
   const drop = $("tplSetupDrop");
   if (drop) {
@@ -9307,7 +9310,8 @@ function _tplRenderSetupBody() {
       inp.onchange = () => {
         const picked = Array.from(inp.files || []);
         const wrapped = picked.map((f) => ({ kind: "file", file: f, name: f.name }));
-        _tplSetupFiles = spec.multi ? _tplSetupFiles.concat(wrapped) : wrapped.slice(0, 1);
+        _tplSetupFiles = spec.multi
+          ? _tplSetupFiles.concat(wrapped).slice(0, TPL_MAX_VIDEOS) : wrapped.slice(0, 1);
         _tplRenderFileList();
       };
       inp.click();
@@ -9315,10 +9319,81 @@ function _tplRenderSetupBody() {
   }
 }
 
+/** The videos already in the app, each a tick box. Several can be ticked
+ *  where the template takes several; where it takes one, a tick replaces. */
+function _tplRenderExistingList() {
+  const spec = TEMPLATE_SETUPS[_tplSetupKey];
+  const box = $("tplExistingList");
+  if (!spec || !box || box.hasAttribute("hidden")) return;
+  const clips = _tplExistingClips();
+  const picked = (id) => _tplSetupFiles.findIndex((f) => f.kind === "job" && f.job_id === id);
+  box.innerHTML = "";
+  if (spec.multi && clips.length > 1) {
+    const all = document.createElement("button");
+    all.type = "button";
+    all.className = "tpl-existing-all";
+    const every = clips.every((c) => picked(c.job_id) >= 0);
+    all.textContent = every ? "Clear all" : "Select all";
+    all.onclick = () => {
+      if (_tplSetupBusy) return;
+      if (every) {
+        _tplSetupFiles = _tplSetupFiles.filter((f) => f.kind !== "job");
+      } else {
+        clips.forEach((c) => {
+          if (picked(c.job_id) < 0 && _tplSetupFiles.length < TPL_MAX_VIDEOS) {
+            _tplSetupFiles.push({ kind: "job", job_id: c.job_id, name: c.name });
+          }
+        });
+      }
+      _tplRenderFileList();
+    };
+    box.appendChild(all);
+  }
+  clips.forEach((c) => {
+    const on = picked(c.job_id) >= 0;
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "tpl-existing-row" + (on ? " on" : "");
+    row.setAttribute("role", "checkbox");
+    row.setAttribute("aria-checked", on ? "true" : "false");
+    row.dataset.jobId = c.job_id;
+    row.innerHTML = `<span class="tick">${on ? "\u2713" : ""}</span>` +
+      `<span class="nm">${_recapEsc(c.name)}</span>` +
+      `<span class="muted" style="font-size:.7rem">transcribed</span>`;
+    row.onclick = () => {
+      if (_tplSetupBusy) return;
+      const at = picked(c.job_id);
+      if (at >= 0) {
+        _tplSetupFiles.splice(at, 1);
+      } else {
+        const item = { kind: "job", job_id: c.job_id, name: c.name };
+        if (!spec.multi) {
+          _tplSetupFiles = [item];
+        } else if (_tplSetupFiles.length >= TPL_MAX_VIDEOS) {
+          _tplStatus(`Up to ${TPL_MAX_VIDEOS} videos at once.`);
+          return;
+        } else {
+          _tplSetupFiles.push(item);
+        }
+      }
+      // One video wanted and one chosen: the list has done its job.
+      if (!spec.multi && !spec.pickOpen) box.setAttribute("hidden", "");
+      _tplRenderFileList();
+    };
+    box.appendChild(row);
+  });
+}
+
 function _tplRenderFileList() {
   const spec = TEMPLATE_SETUPS[_tplSetupKey];
   const host = $("tplSetupFiles");
   if (!host || !spec) return;
+  // The ticks and the list are two views of the same choice.
+  _tplRenderExistingList();
+  const goBtn = $("tplSetupGo");
+  if (goBtn && !_tplSetupBusy && spec.goLabelMany) {
+    goBtn.textContent = _tplSetupFiles.length > 1 ? spec.goLabelMany : (spec.goLabel || "Build \u2192");
+  }
   host.innerHTML = "";
   _tplSetupFiles.forEach((f, i) => {
     const li = document.createElement("li");
@@ -9547,6 +9622,10 @@ function _tplRenderVerdict() {
     ? state.items.length + " videos" : name;
 
   let html = "";
+  if (state.parent) {
+    html += `<button type="button" class="tpl-from-back" id="tplVerdictUp" style="margin-top:10px">` +
+      `\u2190 All ${state.parent.items.length} videos</button>`;
+  }
   if (det) {
     const conf = _TPL_CONFIDENCE[det.confidence] || "";
     html += `<div class="tpl-verdict">` +
@@ -9576,9 +9655,22 @@ function _tplRenderVerdict() {
     html += `<div class="tpl-verdict-missing" style="margin-top:8px">${_recapEsc(n)}</div>`;
   });
 
+  const clips = (result && result.clips) || [];
+  if (clips.length > 1) {
+    html += `<div class="tpl-field"><label>The videos</label><ul class="tpl-clips">`;
+    clips.forEach((c, i) => {
+      const v = c.verdict || {};
+      html += `<li><span class="nm">${_recapEsc(c.name || (state.items[i] || {}).name || "")}</span>` +
+        `<span class="kind">${_recapEsc([v.label, _tplLength(c.duration)].filter(Boolean).join(" \u00b7 "))}</span>` +
+        `<button type="button" class="tpl-from-back" data-solo="${i}" ` +
+        `title="See what to make from this one alone">Just this one \u2192</button></li>`;
+    });
+    html += `</ul></div>`;
+  }
+
   const suggestions = (result && result.suggestions) || [];
   if (suggestions.length) {
-    html += `<div class="tpl-field"><label>What to make of it</label>`;
+    html += `<div class="tpl-field"><label>What to make of ${state.items.length > 1 ? "them" : "it"}</label>`;
     suggestions.forEach((s, i) => {
       const meta = _tplMeta(s.template);
       const nums = _tplPresetWords(s.template, s.preset);
@@ -9604,6 +9696,11 @@ function _tplRenderVerdict() {
   }
   host.innerHTML = html;
 
+  const up = $("tplVerdictUp");
+  if (up) up.onclick = () => { _tplLastVerdict = state.parent; _tplSetupFiles = state.parent.items.slice(); _tplRenderVerdict(); };
+  host.querySelectorAll("[data-solo]").forEach((el) => {
+    el.onclick = () => _tplSoloVerdict(parseInt(el.dataset.solo, 10));
+  });
   host.querySelectorAll("[data-path-i]").forEach((el) => {
     el.onclick = () => {
       const s = suggestions[parseInt(el.dataset.pathI, 10)];
@@ -9613,6 +9710,31 @@ function _tplRenderVerdict() {
   host.querySelectorAll("[data-path-other]").forEach((el) => {
     el.onclick = () => _tplTakePath(el.dataset.pathOther, {}, false);
   });
+}
+
+function _tplLength(seconds) {
+  const d = parseFloat(seconds) || 0;
+  if (d <= 0) return "";
+  return d < 60 ? Math.round(d) + " sec" : (d / 60).toFixed(1).replace(/\.0$/, "") + " min";
+}
+
+/** One video out of a set, with its own verdict and its own options. The
+ *  server already answered for each clip, so nothing is asked again. */
+function _tplSoloVerdict(i) {
+  const state = _tplLastVerdict;
+  const clip = state && state.result && (state.result.clips || [])[i];
+  if (!clip || !state.items[i]) return;
+  const suggestions = clip.suggestions || [];
+  const used = suggestions.map((s) => s.template);
+  _tplLastVerdict = {
+    result: {
+      detected: clip.verdict, suggestions, clips: [clip], notes: [],
+      others: (window.STUDIO_TEMPLATES || []).map((t) => t.key).filter((k) => used.indexOf(k) < 0),
+    },
+    items: [state.items[i]], failed: "", parent: state,
+  };
+  _tplSetupFiles = _tplLastVerdict.items.slice();
+  _tplRenderVerdict();
 }
 
 function _tplJoinWords(list) {

@@ -304,12 +304,139 @@ def suggest_for_clip(clip: dict, verdict: dict | None = None) -> list:
     return out
 
 
-def suggest(clips: list) -> dict:
-    """The whole answer for what was dropped.
+# ---- several videos at once ------------------------------------------------
+# One clip can be read on its own. Several raise a question no single clip
+# answers: are these the same people in one sitting, or different people?
+# That is what separates a Session from Interviews, and it is the one thing
+# here a model is asked -- once, with one frame from each clip.
 
-    One video today. Several is the next step, and until then it says so
-    instead of guessing: each clip is described, and the paths that take
-    several videos are offered without a recommendation between them.
+# The templates that take more than one video.
+MULTI_TEMPLATES = ("interviews", "session", "recap", "compilation")
+
+# Recap material is footage: this share of the clips with little talking
+# makes the set a recap rather than something to caption.
+MOSTLY_FOOTAGE = 0.6
+
+PEOPLE_ACROSS = ("same", "host_same", "different", "unclear")
+
+
+def together_prompt(count: int) -> str:
+    """What to ask about one frame from each of *count* clips."""
+    return (
+        f"You are shown {count} pictures. Each is one frame from a different "
+        "video clip. The label 'Frame at N.00s' is the CLIP NUMBER N, not a "
+        "time. Compare who is in them and where they are.\n"
+        "Reply as JSON only:\n"
+        '{"people": "same" | "host_same" | "different" | "unclear",\n'
+        ' "place": "same" | "different" | "unclear",\n'
+        ' "note": "one plain sentence on what the clips have in common"}\n'
+        "people = same: the same person, or the same group, is the subject of "
+        "every clip (one sitting recorded as several takes).\n"
+        "people = host_same: one person recurs (an interviewer or host) but "
+        "the person they are with changes from clip to clip.\n"
+        "people = different: each clip has different people.\n"
+        "people = unclear: nobody is visible, or you cannot tell.\n"
+        "Judge by faces, hair, clothing and build. Do not name anyone."
+    )
+
+
+def normalize_together(raw) -> dict | None:
+    """The model's answer, kept only if it is one of the answers offered."""
+    if not isinstance(raw, dict):
+        return None
+    people = str(raw.get("people") or "").strip().lower()
+    place = str(raw.get("place") or "").strip().lower()
+    if people not in PEOPLE_ACROSS:
+        return None
+    return {"people": people,
+            "place": place if place in ("same", "different") else "unclear",
+            "note": " ".join(str(raw.get("note") or "").split())[:240]}
+
+
+def _suggest_several(clips: list, verdicts: list, together: dict | None) -> tuple:
+    n = len(clips)
+    quiet = [v for v in verdicts if v["kind"] == "footage"]
+    talking = n - len(quiet)
+    total = sum(float(c.get("duration") or 0.0) for c in clips)
+    looked = sum(1 for c in clips if c.get("looked"))
+    people = (together or {}).get("people")
+
+    facts = [f"{n} videos"]
+    if total:
+        facts.append(_minutes(total) + " in total")
+    if quiet and talking:
+        facts.append(f"{talking} with talking, {len(quiet)} mostly footage")
+    elif quiet:
+        facts.append("little or no talking in any of them")
+
+    based_on = []
+    if looked:
+        based_on.append("the picture")
+    if any(c.get("words") for c in clips):
+        based_on.append("the transcripts")
+    if people and people != "unclear":
+        based_on.append("a frame from each compared side by side")
+    missing = []
+    if looked < n:
+        missing.append("The picture could not be looked at for "
+                       + ("any of them" if not looked else f"{n - looked} of them")
+                       + ", so those are from the words alone.")
+
+    interviews = {
+        "template": "interviews", "title": "One reel from all of them",
+        "why": "Different people answering: the strongest answers from each, "
+               "grouped into one piece.",
+        "preset": {"target_sec": int(_clamp(_round_to(20.0 * talking, 5), 30, 180)),
+                   "arrange": "topic"}}
+    session = {
+        "template": "session", "title": "One piece from the takes",
+        "why": "The same people throughout: treated as one sitting, with "
+               "repeated takes dropped and the through-line kept.",
+        "preset": {"target_sec": int(_clamp(_round_to(total * 0.4, 5), 30, 300)),
+                   "drop_retakes": True}}
+    recap = {
+        "template": "recap", "title": "A recap reel",
+        "why": "Mostly footage with little talking, so it works cut to music "
+               "rather than captioned.",
+        "preset": {}}
+
+    if n and len(quiet) >= MOSTLY_FOOTAGE * n:
+        kind, label = "several_footage", "Event footage"
+        confidence = "medium" if looked >= len(quiet) else "low"
+        suggestions = [recap] + ([interviews] if talking >= 2 else [])
+    elif people == "same":
+        kind, label, confidence = "several_session", "One sitting, several takes", "medium"
+        suggestions = [session, interviews]
+    elif people in ("different", "host_same"):
+        kind, confidence = "several_interviews", "medium"
+        label = ("Interviews by the same host" if people == "host_same"
+                 else "Different people talking")
+        suggestions = [interviews, session]
+    else:
+        # Nothing said whether these are the same people. Different people
+        # is the commoner reason to add several talking videos at once, so
+        # that is offered first -- as a guess, and labelled as one.
+        kind, label, confidence = "several", f"{n} videos with talking", "low"
+        suggestions = [interviews, session]
+        missing.append("It could not be told whether these are the same "
+                       "people or different people, so the first option is "
+                       "a guess.")
+
+    suggestions[0]["recommended"] = True
+    detected = {"kind": kind, "label": label, "confidence": confidence,
+                "facts": facts, "based_on": based_on, "missing": missing,
+                "summary": (together or {}).get("note") or ""}
+    return detected, suggestions
+
+
+def suggest(clips: list, together: dict | None = None) -> dict:
+    """The whole answer for what was added.
+
+    One video is read on its own. Several are read one by one AND as a set:
+    *together* is the side-by-side comparison of a frame from each (see
+    together_prompt), or None when that could not be made. Every clip keeps
+    its own verdict and its own suggestions, so any one of them can still be
+    taken on its own.
     """
     clips = [c for c in (clips or []) if isinstance(c, dict)]
     if not clips:
@@ -317,34 +444,23 @@ def suggest(clips: list) -> dict:
                 "suggestions": [], "others": list(TEMPLATES), "notes": []}
 
     verdicts = [detect(c) for c in clips]
-    notes: list = []
+    each = [suggest_for_clip(c, v) for c, v in zip(clips, verdicts)]
     if len(clips) == 1:
-        detected = verdicts[0]
-        suggestions = suggest_for_clip(clips[0], verdicts[0])
+        detected, suggestions = verdicts[0], each[0]
+        every = TEMPLATES
     else:
-        detected = {"kind": "several", "label": f"{len(clips)} videos",
-                    "confidence": "low", "facts": [], "based_on": [],
-                    "missing": [], "summary": ""}
-        suggestions = [
-            {"template": "interviews", "title": "Interviews",
-             "why": "Different people answering — one reel from all of them.",
-             "preset": {}},
-            {"template": "session", "title": "Session",
-             "why": "One sitting recorded as several takes.", "preset": {}},
-            {"template": "compilation", "title": "Compilation",
-             "why": "Clips you already picked, stitched in order.", "preset": {}},
-            {"template": "recap", "title": "Recap",
-             "why": "Event footage cut to music.", "preset": {}},
-        ]
-        notes.append("Several videos at once are described one by one for "
-                     "now; choosing between these four is still yours.")
+        detected, suggestions = _suggest_several(clips, verdicts, together)
+        # The one-video templates are reached through each clip, not here:
+        # offering "Shorts" for five videos would quietly use only the first.
+        every = MULTI_TEMPLATES
 
     used = {s["template"] for s in suggestions}
     return {
         "version": VERSION,
-        "clips": [dict(c, verdict=v) for c, v in zip(clips, verdicts)],
+        "clips": [dict(c, verdict=v, suggestions=s)
+                  for c, v, s in zip(clips, verdicts, each)],
         "detected": detected,
         "suggestions": suggestions,
-        "others": [t for t in TEMPLATES if t not in used],
-        "notes": notes,
+        "others": [t for t in every if t not in used],
+        "notes": [],
     }

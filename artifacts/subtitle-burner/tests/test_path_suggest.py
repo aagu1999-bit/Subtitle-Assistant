@@ -191,14 +191,81 @@ def test_the_same_facts_always_give_the_same_answer():
     assert _one(*args) == _one(*args)
 
 
-def test_several_videos_are_described_but_not_yet_ranked():
-    clips = [ps.clip_facts(job_id=str(i), duration=120, words=_talk(100))
-             for i in range(3)]
-    r = ps.suggest(clips)
-    assert r["detected"]["kind"] == "several"
-    assert not any(s.get("recommended") for s in r["suggestions"])
-    assert len(r["clips"]) == 3 and all("verdict" in c for c in r["clips"])
-    assert r["notes"]
+# ---- several videos at once ------------------------------------------------
+
+def _set(n, *, quiet=0, looked=True):
+    """n clips: the first *quiet* are footage, the rest talk."""
+    out = []
+    for i in range(n):
+        silent = i < quiet
+        out.append(ps.clip_facts(
+            job_id=str(i), name=f"clip{i}.mp4", duration=120,
+            words=_talk(4) if silent else _talk(100, questions=2),
+            brief=(_brief("event" if silent else "talking_head", 0 if silent else 1)
+                   if looked else None)))
+    return out
+
+
+def test_different_people_is_interviews():
+    r = ps.suggest(_set(3), {"people": "different", "place": "different", "note": "Three guests."})
+    assert r["detected"]["kind"] == "several_interviews"
+    assert r["suggestions"][0]["template"] == "interviews"
+    assert r["suggestions"][0]["recommended"] is True
+    assert r["detected"]["summary"] == "Three guests."
+    assert "a frame from each compared side by side" in r["detected"]["based_on"]
+
+
+def test_one_host_with_changing_guests_is_still_interviews():
+    r = ps.suggest(_set(4), {"people": "host_same", "place": "same", "note": ""})
+    assert r["suggestions"][0]["template"] == "interviews"
+    assert "host" in r["detected"]["label"].lower()
+
+
+def test_the_same_people_throughout_is_a_session():
+    r = ps.suggest(_set(3), {"people": "same", "place": "same", "note": ""})
+    assert r["detected"]["kind"] == "several_session"
+    assert [s["template"] for s in r["suggestions"]][0] == "session"
+    assert r["suggestions"][0]["preset"]["drop_retakes"] is True
+
+
+def test_mostly_footage_is_a_recap_whoever_is_in_it():
+    r = ps.suggest(_set(5, quiet=4), {"people": "same", "place": "same", "note": ""})
+    assert r["detected"]["kind"] == "several_footage"
+    assert r["suggestions"][0]["template"] == "recap"
+    assert "1 with talking, 4 mostly footage" in r["detected"]["facts"]
+
+
+def test_not_knowing_who_is_in_them_is_said_not_hidden():
+    r = ps.suggest(_set(3, looked=False))
+    d = r["detected"]
+    assert d["kind"] == "several" and d["confidence"] == "low"
+    assert any("same people or different people" in m for m in d["missing"])
+    assert any("picture could not be looked at" in m for m in d["missing"])
+    # A guess is still offered -- as the first option, not as nothing.
+    assert r["suggestions"][0]["recommended"] is True
+
+
+def test_every_clip_in_a_set_can_still_be_taken_on_its_own():
+    r = ps.suggest(_set(3), {"people": "different", "place": "unclear", "note": ""})
+    assert len(r["clips"]) == 3
+    for c in r["clips"]:
+        assert c["verdict"]["kind"] == "talking_head"
+        assert c["suggestions"] and c["suggestions"][0]["recommended"] is True
+
+
+def test_a_set_is_never_offered_a_template_that_takes_one_video():
+    """Shorts for five videos would quietly use only the first."""
+    r = ps.suggest(_set(5), None)
+    offered = [s["template"] for s in r["suggestions"]] + r["others"]
+    assert sorted(offered) == sorted(ps.MULTI_TEMPLATES)
+    assert len(offered) == len(set(offered))
+
+
+def test_an_answer_the_model_made_up_is_not_an_answer():
+    assert ps.normalize_together({"people": "probably the same"}) is None
+    assert ps.normalize_together("same") is None
+    got = ps.normalize_together({"people": "SAME", "place": "a park", "note": " two  takes "})
+    assert got == {"people": "same", "place": "unclear", "note": "two takes"}
 
 
 def test_nothing_in_gives_nothing_out_rather_than_a_guess():
@@ -273,7 +340,7 @@ def test_the_answer_uses_the_picture_and_is_kept(app_mod, served):
     assert "the picture" in body["detected"]["based_on"]
     assert body["suggestions"][0]["template"] == "shorts"
     assert body["suggestions"][0]["recommended"] is True
-    assert body["picture"] == {"available": True, "errors": {}}
+    assert body["picture"] == {"available": True, "errors": {}, "together": None}
     kept = app_mod._job_path_verdict(served["jid"])
     assert kept["verdict"]["kind"] == "interview" and kept["chosen"] is None
 
@@ -381,3 +448,94 @@ def test_a_failed_probe_does_not_make_a_talking_video_three_seconds_long(app_mod
     assert body["clips"][0]["duration"] >= 399, body["clips"][0]["duration"]
     assert body["suggestions"][0]["template"] == "shorts", \
         "six minutes of talking was treated as a short clip"
+
+
+# ---- several videos through the endpoint -----------------------------------
+
+@pytest.fixture
+def served_three(app_mod, served, monkeypatch):
+    """Two more transcribed jobs beside the first, and a scripted comparison."""
+    ids = [served["jid"], "d" * 32, "a" * 32]
+    paths = {served["jid"]: served["video"]}
+    for jid in ids[1:]:
+        paths[jid] = served["uploads"] / f"{jid}.mp4"
+        paths[jid].write_bytes(b"x")
+        app_mod.jobs[jid] = {"status": "awaiting_edit", "filename": f"{jid[:3]}.mp4",
+                             "words": _talk(100, questions=2)}
+    served.update(ids=ids, compared=0, answer={"people": "different", "place": "same",
+                                               "note": "Three people at the same event."})
+
+    def frames(path, times, out_dir, stem, ffmpeg="ffmpeg", width=360):
+        f = Path(out_dir) / f"{stem}_qa0.jpg"
+        f.write_bytes(b"jpg")
+        return [{"t": times[0], "file": f.name, "path": f}]
+
+    def model(prompt, images):
+        served["compared"] += 1
+        served["labels"] = [t for t, _ in images]
+        if served["answer"] is None:
+            raise RuntimeError("model is down")
+        return served["answer"]
+
+    monkeypatch.setattr(app_mod, "CACHE_DIR", served["uploads"])
+    monkeypatch.setattr(app_mod, "find_video_path", lambda j: paths.get(j))
+    monkeypatch.setattr(app_mod.qa, "extract_keyframes", frames)
+    monkeypatch.setattr(app_mod, "_gemini_vision_json", model)
+    yield served
+    for jid in ids[1:]:
+        app_mod.jobs.pop(jid, None)
+
+
+def test_several_are_compared_once_and_the_frames_are_not_left_behind(app_mod, served_three):
+    s = served_three
+    body = s["client"].post("/suggest-path", json={"job_ids": s["ids"]}).get_json()
+    assert body["detected"]["kind"] == "several_interviews"
+    assert body["detected"]["summary"] == "Three people at the same event."
+    assert body["suggestions"][0]["template"] == "interviews"
+    assert s["labels"] == [1.0, 2.0, 3.0], "the frames were not labelled by clip number"
+    assert not list(s["uploads"].glob("*_qa*.jpg")), "the compared frames were left behind"
+    # The same set again, in another order, is not sent to the model again.
+    s["client"].post("/suggest-path", json={"job_ids": list(reversed(s["ids"]))})
+    assert s["compared"] == 1
+    kept = app_mod._job_path_verdict(s["ids"][1])
+    assert kept["group"]["kind"] == "several_interviews"
+    assert sorted(kept["group"]["with"]) == sorted(s["ids"])
+
+
+def test_a_comparison_that_failed_still_gives_an_answer(served_three):
+    s = served_three
+    s["answer"] = None
+    r = s["client"].post("/suggest-path", json={"job_ids": s["ids"]})
+    body = r.get_json()
+    assert r.status_code == 200
+    assert body["detected"]["kind"] == "several" and body["detected"]["confidence"] == "low"
+    assert body["picture"]["together"] == "model is down"
+    assert body["suggestions"], "a failed comparison left nothing to pick"
+
+
+def test_the_same_video_twice_is_one_video(served):
+    body = served["client"].post(
+        "/suggest-path", json={"job_ids": [served["jid"], served["jid"]]}).get_json()
+    assert len(body["clips"]) == 1 and body["detected"]["kind"] != "several"
+
+
+def test_the_interviews_list_keeps_its_ticks_when_it_redraws():
+    """It redraws on every jobs poll; the videos handed over must stay ticked."""
+    body = APP_JS.split("function renderMultiInterviewJobs()")[1].split("\nfunction ")[0]
+    kept = body.index("const ticked = new Set(")
+    assert kept < body.index('multiJobListEl.innerHTML = ""'), "the ticks are read after they are wiped"
+    assert "cb.checked = ticked.has(j.job_id)" in body
+
+
+def test_videos_already_in_the_app_can_be_ticked_several_at_a_time():
+    auto = APP_JS.split("const TEMPLATE_SETUPS")[1].split("tocamera:")[0]
+    assert "multi: true" in auto and "pickOpen: true" in auto
+    rows = APP_JS.split("function _tplRenderExistingList()")[1].split("\nfunction ")[0]
+    assert "_tplSetupFiles.splice(at, 1)" in rows, "a ticked video cannot be unticked"
+    assert "TPL_MAX_VIDEOS" in rows, "nothing stops more videos than the server looks at"
+
+
+def test_a_few_videos_on_the_welcome_screen_are_not_asked_about_recap_first():
+    handle = APP_JS.split("function handleFiles(files)")[1].split("\nfunction ")[0]
+    assert "!lookFirst && _looksLikeRecapDrop(all)" in handle
+    assert 'openTemplateSetup("auto", { files: dropped, start: true })' in handle
