@@ -88,7 +88,7 @@
   <div class="empty-hero">
     <div class="empty-logo">Studio</div>
     <h1>What are you making?</h1>
-    <p class="empty-tagline">Pick a template — or drop a video to caption and edit.</p>
+    <p class="empty-tagline">Add a video and see what it's best made into — or pick a template yourself.</p>
 
     <!-- Template gallery. Cards are STRUCTURES; each one's settings live on
          the screen it opens, so adding templates never bloats this grid.
@@ -100,7 +100,7 @@
     <label id="emptyDropBtn" class="tpl-hidden-pick">
       <input type="file" id="emptyFile" accept="video/*,.mp4,.mov,.mkv,.webm,.avi,.m4v" multiple>
     </label>
-    <p id="emptyPickStatus" class="muted" style="margin-top:16px">Or drag &amp; drop a video anywhere on this page</p>
+    <p id="emptyPickStatus" class="muted" style="margin-top:16px">Or drag &amp; drop a video anywhere on this page — it gets looked at first, then you choose</p>
   </div>
 </div>
 
@@ -150,7 +150,14 @@
   function renderTemplateGrid(host) {
     if (!host) return;
     host.classList.add("tpl-grid");
-    host.innerHTML = STUDIO_TEMPLATES.map(function (t) {
+    // The look-first door sits above the templates and is not one of them:
+    // it answers "what is this video?" and then offers the cards below.
+    host.innerHTML = '<button type="button" class="tpl-card tpl-card-wide" data-tpl="auto">' +
+        '<span class="tpl-glyph">✨</span>' +
+        '<span class="tpl-card-text"><span class="tpl-name">Start with your video</span>' +
+        '<span class="tpl-cap">Add it first. See what it is and what it\'s best made into, then choose.</span></span>' +
+        '</button>' +
+      STUDIO_TEMPLATES.map(function (t) {
       return '<button type="button" class="tpl-card" data-tpl="' + t.key + '">' +
         '<span class="tpl-glyph">' + t.glyph + '</span>' +
         '<span class="tpl-name">' + t.name + '</span>' +
@@ -167,6 +174,7 @@
   window.renderTemplateGrid = renderTemplateGrid;
 
   var TEMPLATE_ROUTES = {
+    auto:        { needsMedia: true,  tab: "editor",      panel: null },
     recap:       { needsMedia: false, tab: "compilation", panel: "recapReelPanel", piece: "recap", recapMode: true },
     tocamera:    { needsMedia: true,  tab: "editor",      panel: null },
     interviews:  { needsMedia: false, tab: "compilation", panel: "multiInterviewPanel", piece: "interviews" },
@@ -351,7 +359,7 @@
               <button type="button" class="mobile-home-chip" data-filter="minimal">Minimal</button>
             </div>
             <div id="mobileHomeGallery"></div>
-            <p class="mobile-home-foot muted">Recap, Interviews, and Compilation open on their own. To camera, Session, and Shorts ask for footage first.</p>
+            <p class="mobile-home-foot muted">Not sure which? Start with your video and it suggests one. Recap, Interviews, and Compilation open on their own; To camera, Session, and Shorts ask for footage first.</p>
           </div>
 
           <section id="jobsPanel" class="panel hidden" style="margin-top:14px;padding:14px">

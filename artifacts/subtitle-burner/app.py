@@ -50,6 +50,7 @@ import serp_card  # noqa: E402
 import clip_brief  # noqa: E402
 import look_copy  # noqa: E402
 import hyperframes_slots  # noqa: E402
+import path_suggest  # noqa: E402
 
 # ---- Local env auto-load ----
 # Loads KEY=VALUE pairs from .env / .env.local in the project root so Flask
@@ -27395,6 +27396,187 @@ def clip_brief_make(job_id: str):
     except RuntimeError as e:
         return jsonify({"error": str(e)[:300]}), 502
     return jsonify({"status": "ready", "brief": brief})
+
+
+# ---- look first, then recommend --------------------------------------------
+#
+# path_suggest.py holds the rules. Here is only what needs this module: the
+# job, its words, its video's length, and the brief -- made now if it has
+# not been, because this is the one place a person is waiting to be told
+# what their video is.
+
+def _path_verdict_path(job_id: str) -> Path:
+    return UPLOAD_DIR / f"{job_id}_path.json"
+
+
+def _job_path_verdict(job_id: str | None) -> dict | None:
+    """What was detected and chosen for a source job, or None."""
+    if not job_id:
+        return None
+    try:
+        data = json.loads(_path_verdict_path(job_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _clip_facts_for_job(job_id: str) -> tuple[dict, str | None]:
+    """One job's facts, and why the picture was not looked at (if it wasn't).
+
+    The brief is best-effort exactly as it is everywhere else: no key, no
+    video or a model that would not answer leaves the verdict to the words,
+    and the reason travels with it so the page can say which it was.
+    """
+    job = jobs.get(job_id) or {}
+    brief, why_not = _job_clip_brief(job_id), None
+    if brief is None:
+        try:
+            brief = _make_clip_brief(job_id)
+        except Exception as e:                   # noqa: BLE001
+            why_not = str(e)[:200] or type(e).__name__
+            ai_logger.info(f"[{job_id}] path suggestion without a brief: {why_not}")
+    duration = float((brief or {}).get("duration") or 0)
+    if duration <= 0:
+        video_path = find_video_path(job_id)
+        if video_path:
+            try:
+                duration = float(_ffprobe_duration(video_path) or 0)
+            except Exception:                    # noqa: BLE001
+                duration = 0.0
+    # A clip is at least as long as its last word. Covers a probe that
+    # failed, so "how long" never reads as nothing for a video that talks.
+    words = job.get("words") or []
+    try:
+        duration = max(duration, float((words[-1] or {}).get("end") or 0)) if words else duration
+    except (TypeError, ValueError, AttributeError):
+        pass
+    facts = path_suggest.clip_facts(
+        job_id=job_id, name=str(job.get("filename") or ""),
+        duration=duration, words=job.get("words") or [], brief=brief)
+    return facts, why_not
+
+
+@app.route("/suggest-path", methods=["POST"])
+def suggest_path_endpoint():
+    """What these videos are, and what to make of them.
+
+    Body: {job_ids: [...]}. Every job must be transcribed. Looks at each
+    clip if it has not been looked at yet, so the first call for a clip
+    takes as long as one vision call; later calls read the stored brief.
+    """
+    data = request.get_json(silent=True) or {}
+    job_ids = [str(j) for j in (data.get("job_ids") or []) if j][:12]
+    if not job_ids:
+        return jsonify({"error": "No videos given"}), 400
+    unknown = [j for j in job_ids if j not in jobs]
+    if unknown:
+        return jsonify({"error": "That video is no longer on the server — add it again."}), 404
+    clips, looked_errors = [], {}
+    for jid in job_ids:
+        facts, why_not = _clip_facts_for_job(jid)
+        if why_not:
+            looked_errors[jid] = why_not
+        clips.append(facts)
+    result = path_suggest.suggest(clips)
+    result["picture"] = {
+        "available": bool(_vision_llm_available()),
+        "errors": looked_errors,
+    }
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for clip in result["clips"]:
+        try:
+            prev = _job_path_verdict(clip["job_id"]) or {}
+            _path_verdict_path(clip["job_id"]).write_text(json.dumps({
+                "version": path_suggest.VERSION, "made_at": stamp,
+                "verdict": clip.get("verdict"),
+                # A choice already made survives being looked at again.
+                "chosen": prev.get("chosen"),
+            }, ensure_ascii=False), encoding="utf-8")
+        except OSError as e:
+            ai_logger.info(f"[{clip.get('job_id')}] could not store the verdict: {e}")
+    return jsonify(result)
+
+
+@app.route("/suggest-path/choose", methods=["POST"])
+def suggest_path_choose():
+    """Record which path a person took for a video, recommended or not.
+
+    Nothing reads this yet. It is written now so that the per-type cadence
+    and graphic rules, when they arrive, know what each video was treated
+    as -- including when the person overruled the recommendation.
+    """
+    data = request.get_json(silent=True) or {}
+    template = str(data.get("template") or "")
+    if template not in path_suggest.TEMPLATES:
+        return jsonify({"error": "Unknown template"}), 400
+    job_ids = [str(j) for j in (data.get("job_ids") or []) if j and str(j) in jobs]
+    if not job_ids:
+        return jsonify({"error": "Unknown job"}), 404
+    for jid in job_ids:
+        rec = _job_path_verdict(jid) or {"version": path_suggest.VERSION}
+        rec["chosen"] = {"template": template,
+                         "recommended": bool(data.get("recommended")),
+                         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        try:
+            _path_verdict_path(jid).write_text(
+                json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+        except OSError as e:
+            return jsonify({"error": str(e)[:200]}), 500
+    return jsonify({"status": "ok", "job_ids": job_ids, "template": template})
+
+
+@app.route("/suggest-path/to-recap", methods=["POST"])
+def suggest_path_to_recap():
+    """Put a video that is already uploaded into a recap's tray.
+
+    Recap takes its footage as assets, not as transcribed jobs, so a video
+    that was analysed first and then found to be recap material would
+    otherwise have to be uploaded a second time. The file is linked where
+    the disk allows it and copied where it does not; the job is untouched.
+    """
+    data = request.get_json(silent=True) or {}
+    job_id = str(data.get("job_id") or "")
+    if job_id not in jobs:
+        return jsonify({"error": "That video is no longer on the server — add it again."}), 404
+    project_id = str(data.get("project_id") or "").strip()
+    if not re.fullmatch(r"[a-f0-9]{32}", project_id):
+        return jsonify({"error": "Missing recap batch"}), 400
+    video_path = find_video_path(job_id)
+    if not video_path:
+        return jsonify({"error": "Video missing"}), 404
+    ext = video_path.suffix.lstrip(".").lower()
+    if _asset_kind(ext) != "video":
+        return jsonify({"error": "Recap cannot use this kind of file"}), 400
+    # Asked twice for the same video in the same recap, answer with the one
+    # already there rather than filling the tray with copies.
+    marker = UPLOAD_DIR / f"{job_id}_recap_{project_id}.txt"
+    try:
+        prior = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        prior = ""
+    if re.fullmatch(r"[a-f0-9]{32}", prior) and (ASSET_DIR / f"{prior}.{ext}").exists():
+        return jsonify({"asset_id": prior, "kind": "video", "reused": True})
+    asset_id = uuid.uuid4().hex
+    dest = ASSET_DIR / f"{asset_id}.{ext}"
+    try:
+        ASSET_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(video_path, dest)
+        except OSError:
+            shutil.copy2(str(video_path), str(dest))
+    except OSError as e:
+        _safe_unlink(dest)
+        return jsonify({"error": f"Could not store asset: {e}"}), 500
+    filename = str((jobs.get(job_id) or {}).get("filename") or f"video.{ext}")
+    _write_asset_meta(asset_id, filename=filename, source="recap_import",
+                      kind="video", project_id=project_id)
+    _asset_duration_cached(asset_id, dest, "video")
+    threading.Thread(target=_ensure_asset_thumb, args=(asset_id,), daemon=True).start()
+    try:
+        marker.write_text(asset_id, encoding="utf-8")
+    except OSError:
+        pass
+    return jsonify({"asset_id": asset_id, "kind": "video", "reused": False})
 
 
 @app.route("/detect-shots", methods=["POST"])

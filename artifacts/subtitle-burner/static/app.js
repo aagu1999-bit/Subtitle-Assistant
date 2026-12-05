@@ -990,6 +990,12 @@ function _looksLikeRecapDrop(all) {
   return images.length > 0 || videos.length >= 4;
 }
 
+/** True while the welcome screen ("What are you making?") is what is showing. */
+function _onWelcomeScreen() {
+  const empty = document.getElementById("emptyState");
+  return !!empty && !empty.classList.contains("hidden");
+}
+
 /** Hand a drop off to the Recap importer instead of rejecting it. */
 function _divertToRecapImport(all) {
   try { localStorage.setItem("recapMode", "1"); } catch (e) { /* ignore */ }
@@ -1040,6 +1046,24 @@ function handleFiles(files) {
   const skipped = all.filter(f => !isAcceptedVideo(f));
   if (skipped.length) {
     alert(`Skipping ${skipped.map(f => f.name).join(", ")} — supported formats are ${ACCEPTED_VIDEO_EXT.join(", ")}.`);
+  }
+
+  // On the welcome screen nothing has been chosen yet, so one video is a
+  // question -- "what is this, what should I make?" -- not an instruction to
+  // caption it. Answer the question first; every template is still offered
+  // there. Inside the app (the Ingest drop zone) a drop means what it always
+  // meant, and several videos at once still upload as before.
+  if (videos.length === 1 && _onWelcomeScreen() && typeof openTemplateSetup === "function") {
+    const f = videos[0];
+    const item = { kind: "file", file: f, name: f.name };
+    const open = document.getElementById("tplSetup");
+    if (open && !open.hidden && _tplSetupKey && TEMPLATE_SETUPS[_tplSetupKey]) {
+      // A template's window is already up: the drop is for that template.
+      if (_tplSetupBusy) return;
+      _tplSetupFiles = TEMPLATE_SETUPS[_tplSetupKey].multi ? _tplSetupFiles.concat([item]) : [item];
+      if (document.getElementById("tplSetupFiles")) { _tplRenderFileList(); return; }
+    }
+    if (openTemplateSetup("auto", { files: [item], start: true })) return;
   }
 
   // Large files often fail on Replit as one long POST (proxy timeout → "network error").
@@ -9037,6 +9061,17 @@ if (autoFetchOverlaysBtn) {
 // to Timeline. Previously a card fired a bare file picker and left the user
 // on Ingest with Instant Export as the loudest button on screen.
 const TEMPLATE_SETUPS = {
+  // Not a template: the door for "I have a video, tell me what it is". It
+  // uploads and transcribes like the others, then shows what was found and
+  // which of the templates below fit, instead of building anything itself.
+  auto: {
+    title: "\u2728 Start with your video",
+    lead: "Add a video. It is listened to and looked at first, then you choose what to make from it.",
+    multi: false,
+    fields: [],
+    goLabel: "See what this is \u2192",
+    busyLabel: "Working\u2026",
+  },
   tocamera: {
     title: "🎤 To camera",
     lead: "One take, cut down and captioned. Add the video, say what it's for.",
@@ -9094,6 +9129,16 @@ const TEMPLATE_SETUPS = {
 let _tplSetupKey = null;
 let _tplSetupFiles = [];
 let _tplSetupBusy = false;
+// Values a suggestion filled in for THIS video. They sit over the saved
+// ones for one opening only: "5 clips" suggested for a 9-minute interview
+// must not become the default for the next 40-second clip.
+let _tplSetupPreset = null;
+// What the video was found to be, when the window was opened from a
+// suggestion. Lets the settings say where their numbers came from, and
+// offers the way back to the other suggestions.
+let _tplSetupFrom = null;
+// The last "what this is" answer, so going back does not ask again.
+let _tplLastVerdict = null;
 
 /** Clips already in the app with a transcript behind them. */
 function _tplExistingClips() {
@@ -9119,22 +9164,36 @@ function _tplSaveCfg(key, cfg) {
   try { localStorage.setItem(_tplCfgKey(key), JSON.stringify(cfg)); } catch (e) { /* ignore */ }
 }
 
-function openTemplateSetup(key) {
+/**
+ * Open a template's setup window.
+ *
+ * opts.files  -- videos to start with ({kind:"file"|"job", ...}), so a drop
+ *                on the welcome screen or a suggestion never asks twice.
+ * opts.preset -- values for this opening only (see _tplSetupPreset).
+ * opts.from   -- the verdict that led here, when a suggestion did.
+ * opts.start  -- begin straight away; the video is already chosen.
+ */
+function openTemplateSetup(key, opts) {
   const spec = TEMPLATE_SETUPS[key];
   if (!spec) return false;
-  _tplSetupKey = key;
-  _tplSetupFiles = [];
-  _tplSetupBusy = false;
+  opts = opts || {};
   const box = $("tplSetup");
   if (!box) return false;
+  _tplSetupKey = key;
+  _tplSetupFiles = Array.isArray(opts.files)
+    ? opts.files.filter(Boolean).slice(0, spec.multi ? 12 : 1) : [];
+  _tplSetupPreset = (opts.preset && typeof opts.preset === "object") ? opts.preset : null;
+  _tplSetupFrom = opts.from || null;
+  _tplSetupBusy = false;
   $("tplSetupTitle").textContent = spec.title;
   $("tplSetupLead").textContent = spec.lead;
   const status = $("tplSetupStatus");
   if (status) { status.hidden = true; status.textContent = ""; }
   const go = $("tplSetupGo");
-  if (go) { go.disabled = false; go.textContent = "Build →"; }
+  if (go) { go.hidden = false; go.disabled = false; go.textContent = spec.goLabel || "Build →"; }
   _tplRenderSetupBody();
   box.hidden = false;
+  if (opts.start && _tplSetupFiles.length) runTemplateBuild();
   return true;
 }
 
@@ -9147,16 +9206,27 @@ function closeTemplateSetup() {
   _tplSetupKey = null;
   _tplSetupFiles = [];
   _tplSetupBusy = false;
+  _tplSetupPreset = null;
+  _tplSetupFrom = null;
 }
 
 function _tplRenderSetupBody() {
   const spec = TEMPLATE_SETUPS[_tplSetupKey];
   const host = $("tplSetupBody");
   if (!spec || !host) return;
-  const cfg = _tplLoadCfg(_tplSetupKey);
+  const cfg = Object.assign({}, _tplLoadCfg(_tplSetupKey), _tplSetupPreset || {});
 
   const ready = _tplExistingClips();
-  let html = `<div class="tpl-field"><label>${spec.multi ? "Your videos" : "Your video"}</label>` +
+  let html = "";
+  if (_tplSetupFrom) {
+    html += `<div class="tpl-from">` +
+      `<span>Suggested for this video` +
+      (_tplSetupFrom.label ? ` \u2014 <b>${_recapEsc(_tplSetupFrom.label)}</b>` : "") +
+      `. The numbers below are a starting point; change anything.</span>` +
+      (_tplLastVerdict ? `<button type="button" class="tpl-from-back" id="tplFromBack">\u2190 Other options</button>` : "") +
+      `</div>`;
+  }
+  html += `<div class="tpl-field"><label>${spec.multi ? "Your videos" : "Your video"}</label>` +
     `<div class="tpl-drop" id="tplSetupDrop">` +
     `<div style="font-size:1.3rem">🎬</div>` +
     `<div style="font-size:.86rem;color:#e8eaee;font-weight:600">` +
@@ -9193,6 +9263,9 @@ function _tplRenderSetupBody() {
   });
   host.innerHTML = html;
   _tplRenderFileList();
+
+  const back = $("tplFromBack");
+  if (back) back.onclick = () => _tplReopenVerdict();
 
   const useEx = $("tplUseExisting");
   if (useEx) {
@@ -9336,7 +9409,7 @@ async function runTemplateBuild() {
 
   const go = $("tplSetupGo");
   _tplSetupBusy = true;
-  if (go) { go.disabled = true; go.textContent = "Building…"; }
+  if (go) { go.disabled = true; go.textContent = spec.busyLabel || "Building…"; }
 
   const jobIds = [];
   try {
@@ -9370,6 +9443,16 @@ async function runTemplateBuild() {
       _tplStatus(`Transcribing ${i + 1} of ${jobIds.length}…`);
       await _tplWaitForWords(jobIds[i]);
     }
+    if (key === "auto") {
+      // Nothing is built here. The window stays open and turns into the
+      // answer: what this is, and which templates fit it.
+      const items = jobIds.map((id, i) => ({
+        kind: "job", job_id: id, name: (_tplSetupFiles[i] || {}).name || id.slice(0, 8),
+      }));
+      _tplStatus("Looking at the video\u2026");
+      await _tplSuggestPath(items);
+      return;
+    }
     cfg.job_ids = jobIds;
     _tplSaveCfg(key, cfg);
     _tplStatus("Ready — opening your edit.");
@@ -9378,9 +9461,233 @@ async function runTemplateBuild() {
     _tplHandOff(key, cfg);
   } catch (e) {
     _tplSetupBusy = false;
-    if (go) { go.disabled = false; go.textContent = "Build →"; }
+    if (go) { go.disabled = false; go.textContent = spec.goLabel || "Build →"; }
     _tplStatus("Failed: " + ((e && e.message) || e));
   }
+}
+
+// ---- What this video is, and what to make of it -------------------------
+// The order used to be: pick a template, then add a video. This is the other
+// order. The server reads the transcript and a few frames and answers with
+// what it found and a ranked list; every other template stays one tap away,
+// because the recommendation is a starting point and the person decides.
+
+const _TPL_CONFIDENCE = {
+  high: "Sure of this",
+  medium: "Fairly sure",
+  low: "A best guess",
+};
+
+function _tplMeta(key) {
+  const list = window.STUDIO_TEMPLATES || [];
+  return list.find((t) => t.key === key) || { key, glyph: "", name: key, cap: "" };
+}
+
+/** The suggested numbers, in words, so they are seen before they are used. */
+function _tplPresetWords(template, preset) {
+  const p = preset || {};
+  const bits = [];
+  if (template === "shorts") {
+    if (p.count) bits.push(p.count + (p.count === 1 ? " clip" : " clips"));
+    if (p.clip_sec) bits.push("about " + p.clip_sec + "s each");
+  } else if (p.target_sec) {
+    bits.push("about " + p.target_sec + "s long");
+  }
+  return bits.join(" \u00b7 ");
+}
+
+async function _tplSuggestPath(items) {
+  let result = null;
+  let failed = "";
+  try {
+    const r = await fetch("/suggest-path", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ job_ids: items.map((it) => it.job_id) }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) throw new Error(j.error || ("Server said " + r.status));
+    result = j;
+  } catch (e) {
+    // The video is uploaded and transcribed either way. Not knowing what it
+    // is must not cost the person their upload: every template is offered.
+    failed = (e && e.message) || String(e);
+  }
+  _tplSetupBusy = false;
+  _tplLastVerdict = { result, items, failed };
+  _tplRenderVerdict();
+}
+
+function _tplReopenVerdict() {
+  if (!_tplLastVerdict) return;
+  const box = $("tplSetup");
+  if (!box) return;
+  _tplSetupKey = "auto";
+  _tplSetupFiles = _tplLastVerdict.items.slice();
+  _tplSetupPreset = null;
+  _tplSetupFrom = null;
+  _tplSetupBusy = false;
+  $("tplSetupTitle").textContent = TEMPLATE_SETUPS.auto.title;
+  box.hidden = false;
+  _tplRenderVerdict();
+}
+
+function _tplRenderVerdict() {
+  const host = $("tplSetupBody");
+  const state = _tplLastVerdict;
+  if (!host || !state) return;
+  const result = state.result;
+  const det = (result && result.detected) || null;
+  const go = $("tplSetupGo");
+  if (go) go.hidden = true;
+  const status = $("tplSetupStatus");
+  if (status) { status.hidden = true; status.textContent = ""; }
+  const name = (state.items[0] || {}).name || "";
+  $("tplSetupLead").textContent = state.items.length > 1
+    ? state.items.length + " videos" : name;
+
+  let html = "";
+  if (det) {
+    const conf = _TPL_CONFIDENCE[det.confidence] || "";
+    html += `<div class="tpl-verdict">` +
+      `<div class="tpl-verdict-kicker">This looks like</div>` +
+      `<div class="tpl-verdict-label">${_recapEsc(det.label)}` +
+      (conf ? `<span class="tpl-conf tpl-conf-${_recapEsc(det.confidence)}">${conf}</span>` : "") +
+      `</div>`;
+    if ((det.facts || []).length) {
+      html += `<div class="tpl-verdict-facts">` +
+        det.facts.map((f) => `<span>${_recapEsc(f)}</span>`).join("") + `</div>`;
+    }
+    if (det.summary) html += `<p class="tpl-verdict-summary">${_recapEsc(det.summary)}</p>`;
+    if ((det.based_on || []).length) {
+      html += `<div class="tpl-verdict-basis">Going by ${_recapEsc(_tplJoinWords(det.based_on))}.</div>`;
+    }
+    (det.missing || []).forEach((m) => {
+      html += `<div class="tpl-verdict-missing">${_recapEsc(m)}</div>`;
+    });
+    html += `</div>`;
+  } else {
+    html += `<div class="tpl-verdict"><div class="tpl-verdict-label">Your video is ready</div>` +
+      `<div class="tpl-verdict-missing">It could not be worked out what kind of video this is` +
+      (state.failed ? ` (${_recapEsc(state.failed)})` : "") +
+      `. It is uploaded and transcribed, so pick what to make.</div></div>`;
+  }
+  ((result && result.notes) || []).forEach((n) => {
+    html += `<div class="tpl-verdict-missing" style="margin-top:8px">${_recapEsc(n)}</div>`;
+  });
+
+  const suggestions = (result && result.suggestions) || [];
+  if (suggestions.length) {
+    html += `<div class="tpl-field"><label>What to make of it</label>`;
+    suggestions.forEach((s, i) => {
+      const meta = _tplMeta(s.template);
+      const nums = _tplPresetWords(s.template, s.preset);
+      html += `<button type="button" class="tpl-path${s.recommended ? " tpl-path-rec" : ""}" data-path-i="${i}">` +
+        (s.recommended ? `<span class="tpl-path-tag">Recommended</span>` : "") +
+        `<span class="tpl-path-title">${meta.glyph ? meta.glyph + " " : ""}${_recapEsc(s.title)}</span>` +
+        `<span class="tpl-path-why">${_recapEsc(s.why || "")}</span>` +
+        `<span class="tpl-path-meta">${_recapEsc([nums, "opens " + meta.name].filter(Boolean).join(" \u00b7 "))}</span>` +
+        `</button>`;
+    });
+    html += `</div>`;
+  }
+  const others = result ? (result.others || [])
+    : (window.STUDIO_TEMPLATES || []).map((t) => t.key);
+  if (others.length) {
+    html += `<div class="tpl-field"><label>${suggestions.length ? "Or something else" : "What to make"}</label>` +
+      `<div class="tpl-others">` +
+      others.map((k) => {
+        const meta = _tplMeta(k);
+        return `<button type="button" class="btn btn-secondary btn-sm" data-path-other="${_recapEsc(k)}" ` +
+          `title="${_recapEsc(meta.cap)}">${meta.glyph} ${_recapEsc(meta.name)}</button>`;
+      }).join("") + `</div></div>`;
+  }
+  host.innerHTML = html;
+
+  host.querySelectorAll("[data-path-i]").forEach((el) => {
+    el.onclick = () => {
+      const s = suggestions[parseInt(el.dataset.pathI, 10)];
+      if (s) _tplTakePath(s.template, s.preset || {}, !!s.recommended);
+    };
+  });
+  host.querySelectorAll("[data-path-other]").forEach((el) => {
+    el.onclick = () => _tplTakePath(el.dataset.pathOther, {}, false);
+  });
+}
+
+function _tplJoinWords(list) {
+  const a = (list || []).slice();
+  if (a.length <= 1) return a.join("");
+  return a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
+}
+
+/** Go down the chosen path with the video already in hand. */
+async function _tplTakePath(template, preset, recommended) {
+  const state = _tplLastVerdict;
+  if (!state || !state.items.length) return;
+  const items = state.items.slice();
+  const jobIds = items.map((it) => it.job_id);
+  // Recorded so the per-type rules (cadence, graphics) can later know what
+  // each video was treated as. Losing the note must not block the edit.
+  fetch("/suggest-path/choose", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ job_ids: jobIds, template, recommended: !!recommended }),
+  }).catch(() => { /* best-effort */ });
+  try { localStorage.setItem("activeTemplate", template); } catch (e) { /* ignore */ }
+
+  // Templates with settings of their own: open them with the video loaded
+  // and the suggested numbers filled in. Nothing is uploaded again.
+  if (TEMPLATE_SETUPS[template]) {
+    const det = state.result && state.result.detected;
+    openTemplateSetup(template, {
+      files: items, preset,
+      from: { label: det ? det.label : "" },
+    });
+    return;
+  }
+
+  if (template === "recap") {
+    // Recap takes footage as tray assets, not as transcribed jobs. The
+    // server puts the same file in the tray, so there is no second upload.
+    _tplStatus("Adding it to the recap\u2026");
+    try {
+      for (const id of jobIds) {
+        const r = await fetch("/suggest-path/to-recap", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ job_id: id, project_id: _recapBatchId() }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.error) throw new Error(j.error || ("Server said " + r.status));
+      }
+    } catch (e) {
+      _tplStatus("Could not add it to the recap: " + ((e && e.message) || e));
+      return;
+    }
+    try { localStorage.setItem("recapMode", "1"); } catch (e) { /* ignore */ }
+  }
+
+  closeTemplateSetup();
+  const empty = $("emptyState");
+  const shell = $("appShell");
+  const header = $("appHeader");
+  if (empty) empty.classList.add("hidden");
+  if (shell) shell.classList.remove("hidden");
+  if (header) header.classList.remove("hidden");
+  if (template === "recap") {
+    if (typeof refreshJobsList === "function") { try { refreshJobsList(); } catch (e) { /* ignore */ } }
+    if (typeof showStudioPiece === "function") showStudioPiece("recap");
+    if (typeof _recapLoadAssets === "function") {
+      try { await _recapLoadAssets(); } catch (e) { /* the tray refreshes itself */ }
+    }
+    const panel = document.getElementById("recapReelPanel");
+    if (panel && panel.scrollIntoView) panel.scrollIntoView({ block: "start" });
+    return;
+  }
+  // Interviews and Compilation choose their videos from the app's list;
+  // the hand-off opens the panel and ticks the ones that came from here.
+  _tplHandOff(template, { job_ids: jobIds });
 }
 
 function _tplWaitForWords(jobId, timeoutMs) {

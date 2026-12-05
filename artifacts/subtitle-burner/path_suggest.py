@@ -1,0 +1,350 @@
+"""What is this video, and what should be made from it?
+
+The app used to ask "what are you making?" before it had seen anything. A
+person had to know that two people answering questions is the Shorts card
+if it is long and the To-camera card if it is short, and to know it before
+upload. This is the other order: look first, then recommend, and leave
+every other door open.
+
+It reads two things that already exist and decides nothing new about the
+footage itself:
+
+  - the clip brief (clip_brief.py): what a model saw in a few frames --
+    the format it looks like and the people on screen;
+  - the transcript: how long, how much talking, how many questions, and how
+    many voices if the speakers have been analysed.
+
+Everything here is fixed rules over those facts, so the same video always
+gets the same answer and every recommendation can say why. No model is
+called, and nothing is asked that the brief did not already ask.
+
+No Flask, no HTTP, no files: facts in, a verdict and a ranked list out.
+"""
+from __future__ import annotations
+
+VERSION = 1
+
+# What a single video can be, in words a person would use.
+KINDS = {
+    "interview": "Interview",
+    "conversation": "Conversation",
+    "talking_head": "One person to camera",
+    "screen": "Screen recording or tutorial",
+    "voiceover": "Voiceover over footage",
+    "footage": "Footage with little talking",
+    "unknown": "A video",
+}
+
+# Every door, so "something else" is always the complete list.
+TEMPLATES = ("tocamera", "shorts", "recap", "interviews", "compilation", "session")
+
+# Talking that fills less than this share of the clip is not what the clip
+# is for; neither is a handful of words.
+MIN_TALK_SHARE = 0.25
+MIN_TALK_WORDS = 25
+# A voice needs this share of the words to count as a person. The same
+# floor the speaker analysis uses, for the same reason.
+MIN_VOICE_SHARE = 0.04
+# "Long" is where one video comfortably holds several clips.
+LONG_TALK_S = 240.0
+
+_MULTI_PERSON_FORMATS = ("interview", "podcast", "panel")
+_SCREEN_FORMATS = ("screen_recording", "tutorial", "product_demo")
+
+
+def _num(v, default=0.0) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def transcript_facts(words: list | None, duration: float) -> dict:
+    """What the words alone say about a clip."""
+    spans, questions, by_voice = [], 0, {}
+    for w in words or []:
+        if not isinstance(w, dict):
+            continue
+        text = str(w.get("word") or w.get("text") or "").strip()
+        if not text:
+            continue
+        a, b = _num(w.get("start")), _num(w.get("end"))
+        spans.append((a, max(a, b)))
+        if text.endswith("?"):
+            questions += 1
+        voice = w.get("speaker")
+        if voice:
+            by_voice[voice] = by_voice.get(voice, 0) + 1
+
+    n = len(spans)
+    # Time someone is actually talking: words joined across gaps shorter
+    # than a breath, so a pause between sentences is not counted as speech
+    # and a long silence is not counted at all.
+    talking, run_a, run_b = 0.0, None, None
+    for a, b in sorted(spans):
+        if run_a is None:
+            run_a, run_b = a, b
+        elif a - run_b <= 1.0:
+            run_b = max(run_b, b)
+        else:
+            talking += run_b - run_a
+            run_a, run_b = a, b
+    if run_a is not None:
+        talking += run_b - run_a
+
+    duration = max(0.0, _num(duration))
+    if duration <= 0 and spans:
+        duration = max(b for _a, b in spans)
+    labelled = sum(by_voice.values())
+    voices = None
+    if labelled:
+        voices = sum(1 for c in by_voice.values()
+                     if c / labelled >= MIN_VOICE_SHARE) or 1
+    return {
+        "words": n,
+        "duration": round(duration, 1),
+        "talking_s": round(talking, 1),
+        "talk_share": round(talking / duration, 3) if duration > 0 else 0.0,
+        "questions": questions,
+        # None means "never analysed", which is different from one voice.
+        "voices": voices,
+    }
+
+
+def clip_facts(*, job_id: str = "", name: str = "", duration: float = 0.0,
+               words: list | None = None, brief: dict | None = None) -> dict:
+    """Everything known about one clip, from both sources, in one place."""
+    facts = transcript_facts(words, duration or _num((brief or {}).get("duration")))
+    facts.update({"job_id": job_id, "name": name, "looked": False,
+                  "format": None, "people": None, "summary": "",
+                  "screen": False})
+    if isinstance(brief, dict) and brief:
+        facts["looked"] = True
+        facts["format"] = brief.get("format") or None
+        people = brief.get("people")
+        if isinstance(people, list):
+            # A bystander walking through shot is not who the video is of.
+            facts["people"] = sum(
+                1 for p in people
+                if isinstance(p, dict) and p.get("role_guess") != "bystander")
+        facts["summary"] = str(brief.get("summary") or "")[:400]
+        sc = brief.get("screen_content")
+        facts["screen"] = bool(isinstance(sc, dict) and sc.get("present"))
+    return facts
+
+
+def _minutes(seconds: float) -> str:
+    seconds = max(0.0, float(seconds))
+    if seconds < 90:
+        return f"{int(round(seconds))} sec"
+    m = seconds / 60.0
+    return f"{m:.0f} min" if m >= 10 or abs(m - round(m)) < 0.05 else f"{m:.1f} min"
+
+
+def _plural(n: int, one: str, many: str | None = None) -> str:
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def detect(clip: dict) -> dict:
+    """One clip's facts -> what kind of video it is, and how sure.
+
+    The order of the rules is the order of the evidence: what was SEEN to
+    be a screen or a table of people outranks a guess from punctuation.
+    """
+    fmt = clip.get("format")
+    people = clip.get("people")
+    voices = clip.get("voices")
+    questions = int(clip.get("questions") or 0)
+    looked = bool(clip.get("looked"))
+    talking = (clip.get("words", 0) >= MIN_TALK_WORDS
+               and clip.get("talk_share", 0.0) >= MIN_TALK_SHARE)
+
+    several_seen = looked and (fmt in _MULTI_PERSON_FORMATS
+                               or (people is not None and people >= 2))
+    several_heard = voices is not None and voices >= 2
+
+    if looked and (fmt in _SCREEN_FORMATS or (clip.get("screen") and not people)):
+        kind = "screen"
+    elif not talking:
+        kind = "footage"
+    elif looked and fmt == "voiceover_broll" and not several_heard:
+        kind = "voiceover"
+    elif several_seen or several_heard:
+        # Questions are what separate an interview from two people talking.
+        asked = questions >= 3 or fmt == "interview"
+        kind = "interview" if asked and fmt not in ("podcast", "panel") \
+            else "conversation"
+    elif talking:
+        kind = "talking_head"
+    else:
+        kind = "unknown"
+
+    # How sure: two sources agreeing is high, one is medium, and words
+    # alone -- no picture, no speaker analysis -- is low and says so.
+    if kind in ("interview", "conversation"):
+        confidence = "high" if (several_seen and several_heard) else "medium"
+    elif kind == "talking_head":
+        if looked and voices is not None:
+            confidence = "high"
+        elif looked or voices is not None:
+            confidence = "medium"
+        else:
+            confidence = "low"
+    elif kind in ("screen", "voiceover"):
+        confidence = "medium"
+    elif kind == "footage":
+        confidence = "medium" if looked else "low"
+    else:
+        confidence = "low"
+
+    facts = []
+    if people is not None:
+        facts.append("nobody on screen" if people == 0
+                     else _plural(people, "person", "people") + " on screen")
+    if voices is not None:
+        facts.append(_plural(voices, "voice") + " heard")
+    if clip.get("duration"):
+        facts.append(_minutes(clip["duration"]))
+    if talking and questions:
+        facts.append(_plural(questions, "question"))
+    if not talking:
+        facts.append("little or no talking")
+
+    based_on = []
+    if looked:
+        based_on.append("the picture")
+    if clip.get("words"):
+        based_on.append("the transcript")
+    if voices is not None:
+        based_on.append("the speaker analysis")
+
+    missing = []
+    if not looked:
+        missing.append("The picture could not be looked at, so this is from "
+                       "the words alone.")
+    if voices is None and kind in ("interview", "conversation", "talking_head"):
+        missing.append("Speakers have not been analysed yet, so the number "
+                       "of voices is not known.")
+
+    return {"kind": kind, "label": KINDS[kind], "confidence": confidence,
+            "facts": facts, "based_on": based_on, "missing": missing,
+            "summary": clip.get("summary") or ""}
+
+
+def _clamp(v, lo, hi):
+    return max(lo, min(hi, v))
+
+
+def _round_to(v: float, step: int) -> int:
+    return int(round(v / step) * step)
+
+
+def _shorts(duration: float, *, why: str, per_clip: int = 35) -> dict:
+    count = int(_clamp(round(duration / 100.0), 2, 8))
+    return {"template": "shorts", "title": "Several short clips", "why": why,
+            "preset": {"count": count, "clip_sec": per_clip}}
+
+
+def _one_piece(duration: float, *, why: str) -> dict:
+    # Roughly half of it, never longer than a minute and a half: a cut-down
+    # is for the feed, and the editor can always be told to keep more.
+    target = int(_clamp(_round_to(duration * 0.5, 5), 20, 90))
+    return {"template": "tocamera", "title": "One edited piece", "why": why,
+            "preset": {"target_sec": target, "tighten": True}}
+
+
+def suggest_for_clip(clip: dict, verdict: dict | None = None) -> list:
+    """Ranked paths for one video. The first is the recommendation."""
+    verdict = verdict or detect(clip)
+    kind = verdict["kind"]
+    dur = float(clip.get("duration") or 0.0)
+    q = int(clip.get("questions") or 0)
+    length = _minutes(dur)
+    out: list = []
+
+    if kind in ("interview", "conversation"):
+        answers = (f"{length} with {_plural(q, 'question')}" if q >= 3
+                   else f"{length} of conversation")
+        clips = _shorts(dur, why=f"It is {answers} — each strong answer can "
+                                 "stand as a clip of its own.")
+        piece = _one_piece(dur, why="Cut down to the best exchange, captioned, "
+                                    "with each speaker framed.")
+        out = [clips, piece] if dur >= LONG_TALK_S else \
+              [piece] + ([clips] if dur >= 90 else [])
+    elif kind == "talking_head":
+        piece = _one_piece(dur, why="One person talking: tighten it, caption "
+                                    "it and keep the strongest stretch.")
+        clips = _shorts(dur, why=f"At {length} there is room for several "
+                                 "separate points, each as its own clip.")
+        out = [clips, piece] if dur >= 300 else \
+              [piece] + ([clips] if dur >= 120 else [])
+    elif kind == "screen":
+        piece = _one_piece(dur, why="A screen walkthrough: trim the waiting, "
+                                    "caption the narration.")
+        piece["preset"]["target_sec"] = int(_clamp(_round_to(dur * 0.7, 5), 20, 180))
+        out = [piece]
+        if dur >= 300:
+            out.append(_shorts(dur, why="Each step of the walkthrough can be "
+                                        "its own short tip.", per_clip=45))
+    elif kind == "voiceover":
+        out = [_one_piece(dur, why="A narrated piece: tighten the narration "
+                                   "and caption it over the footage.")]
+    elif kind == "footage":
+        out = [{"template": "recap", "title": "A recap reel",
+                "why": "There is little talking here, so it works as "
+                       "footage cut to music rather than as captions.",
+                "preset": {}},
+               _one_piece(dur, why="If the few words matter, keep them and "
+                                   "caption them.")]
+    else:
+        out = [_one_piece(dur, why="A tidy, captioned cut is the safe start.")]
+
+    if out:
+        out[0]["recommended"] = True
+    return out
+
+
+def suggest(clips: list) -> dict:
+    """The whole answer for what was dropped.
+
+    One video today. Several is the next step, and until then it says so
+    instead of guessing: each clip is described, and the paths that take
+    several videos are offered without a recommendation between them.
+    """
+    clips = [c for c in (clips or []) if isinstance(c, dict)]
+    if not clips:
+        return {"version": VERSION, "clips": [], "detected": None,
+                "suggestions": [], "others": list(TEMPLATES), "notes": []}
+
+    verdicts = [detect(c) for c in clips]
+    notes: list = []
+    if len(clips) == 1:
+        detected = verdicts[0]
+        suggestions = suggest_for_clip(clips[0], verdicts[0])
+    else:
+        detected = {"kind": "several", "label": f"{len(clips)} videos",
+                    "confidence": "low", "facts": [], "based_on": [],
+                    "missing": [], "summary": ""}
+        suggestions = [
+            {"template": "interviews", "title": "Interviews",
+             "why": "Different people answering — one reel from all of them.",
+             "preset": {}},
+            {"template": "session", "title": "Session",
+             "why": "One sitting recorded as several takes.", "preset": {}},
+            {"template": "compilation", "title": "Compilation",
+             "why": "Clips you already picked, stitched in order.", "preset": {}},
+            {"template": "recap", "title": "Recap",
+             "why": "Event footage cut to music.", "preset": {}},
+        ]
+        notes.append("Several videos at once are described one by one for "
+                     "now; choosing between these four is still yours.")
+
+    used = {s["template"] for s in suggestions}
+    return {
+        "version": VERSION,
+        "clips": [dict(c, verdict=v) for c, v in zip(clips, verdicts)],
+        "detected": detected,
+        "suggestions": suggestions,
+        "others": [t for t in TEMPLATES if t not in used],
+        "notes": notes,
+    }

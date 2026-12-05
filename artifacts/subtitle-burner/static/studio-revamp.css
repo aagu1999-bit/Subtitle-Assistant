@@ -231,6 +231,11 @@ header.app-header .logo {
   border-color: rgba(200, 245, 66, 0.45) !important;
   box-shadow: 0 0 0 1px rgba(200, 245, 66, 0.2) !important;
 }
+/* The look-first door above the templates: tinted so it reads as the way in. */
+.tpl-card.tpl-card-wide {
+  border-color: rgba(200, 245, 66, 0.4) !important;
+  background: linear-gradient(135deg, rgba(200, 245, 66, 0.10), var(--studio-bg-panel) 65%) !important;
+}
 .tpl-name { color: var(--studio-text) !important; }
 .tpl-cap { color: var(--studio-muted) !important; }
 
