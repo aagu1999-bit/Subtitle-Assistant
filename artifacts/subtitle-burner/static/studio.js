@@ -117,62 +117,129 @@
       .then((d) => { _lookFieldsCache[id] = d; return d; });
   }
 
-  // "personName" / "countLabel" -> "Person name" / "Count label".
+  // "personName" / "countLabel" -> "Person name" / "Count label". Only a
+  // last resort now: the server sends a real label for every field, and
+  // this is what shows if it ever does not.
   function fieldLabel(name) {
     const t = String(name).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ");
-    return t.charAt(0).toUpperCase() + t.slice(1);
+    return t.charAt(0).toUpperCase() + t.slice(1).toLowerCase();
   }
 
-  function fieldControl(name, spec, value) {
-    const t = spec.type;
-    const lbl = esc(fieldLabel(name));
-    // A recipe may say what a field is FOR. The search result card needs
-    // it: its fields are a query and corrections, not words to draw.
-    const tip = spec.hint ? `<span class="tl-prop-hint">${esc(spec.hint)}</span>` : "";
+  // The fields as the server describes them: in the recipe's order, each
+  // with a label, where it lands on the graphic, and what an empty box
+  // draws. An older server sends only the raw `fields` object, so fall
+  // back to that rather than drawing nothing.
+  function lookFieldList(meta) {
+    if (Array.isArray(meta.list)) return meta.list;
+    return Object.keys(meta.fields || {}).map((n) => {
+      const spec = meta.fields[n] || {};
+      const f = Object.assign({}, spec, { name: n, label: fieldLabel(n), hint: spec.hint || "" });
+      if (spec.type === "rows") {
+        f.cols = Object.keys(spec.cols || {}).map((k) =>
+          Object.assign({}, spec.cols[k], { name: k, label: fieldLabel(k), hint: "" }));
+      }
+      return f;
+    });
+  }
+
+  let _lkSeq = 0;
+
+  // The line under a control: what the field is, then what leaving it
+  // empty does. Under, not beside -- beside is how "Count Label" came to
+  // read as the label of the box after it.
+  function lkHint(f) {
+    const bits = [];
+    if (f.hint) bits.push(esc(f.hint));
+    if (f.blank) bits.push(`Leave empty for “${esc(f.blank)}”.`);
+    return bits.length ? `<p class="lk-hint">${bits.join(" ")}</p>` : "";
+  }
+
+  // One line of a list: a numbered box and a way to take it out.
+  function lkItem(f, value, n) {
+    const ph = f.type === "pictures" ? "a subject, or a picture you uploaded" : "";
+    return `<div class="lk-item"><span class="lk-num">${n}</span>`
+      + `<input type="text" class="lk-input" data-item${f.max ? ` maxlength="${f.max}"` : ""}`
+      + ` placeholder="${esc(ph)}" value="${esc(value == null ? "" : value)}">`
+      + `<button type="button" class="lk-x" data-act="lk-del" title="Remove" aria-label="Remove">×</button></div>`;
+  }
+
+  // One row of a table, drawn as a small card: the panel is too narrow for
+  // a grid of five boxes across, and a card per row keeps each value under
+  // its own name instead of under a header three rows up.
+  function lkRow(f, row, n) {
+    const cells = (f.cols || []).map((col, i) => {
+      const v = row && row[col.name] != null ? row[col.name] : "";
+      if (col.type === "flag") {
+        return `<label class="lk-cell lk-cell-flag"><input type="checkbox" data-col="${esc(col.name)}"`
+          + ` data-colt="flag"${v ? " checked" : ""}><span>${esc(col.label)}</span></label>`;
+      }
+      const num = col.type === "number";
+      const lim = num
+        ? ` step="${col.float ? "0.01" : "1"}"${col.min != null ? ` min="${col.min}"` : ""}`
+          + `${col.max != null && col.max < 1e6 ? ` max="${col.max}"` : ""}`
+        : (col.max ? ` maxlength="${col.max}"` : "");
+      return `<label class="lk-cell${i === 0 ? " lk-cell-main" : ""}">`
+        + `<span>${esc(col.label)}${col.required ? "" : ` <i>optional</i>`}</span>`
+        + `<input type="${num ? "number" : "text"}" class="lk-input" data-col="${esc(col.name)}"`
+        + ` data-colt="${num ? "number" : "text"}"${lim} value="${esc(v)}"></label>`;
+    }).join("");
+    return `<div class="lk-row"><div class="lk-row-top"><span class="lk-num">${n}</span>`
+      + `<button type="button" class="lk-x" data-act="lk-del" title="Remove" aria-label="Remove">×</button></div>`
+      + `<div class="lk-cells">${cells}</div></div>`;
+  }
+
+  const lkCap = (f) => (f.type === "rows" ? (f.max_rows || 6)
+    : f.type === "lines" ? (f.max_lines || 3) : (f.max_items || 3));
+
+  function fieldControl(f, value) {
+    const t = f.type;
+    const name = esc(f.name);
+    const id = `lk${++_lkSeq}`;
     if (t === "flag") {
-      return `<label class="tl-prop tl-prop-check"><input type="checkbox" data-rf="${esc(name)}"`
-        + ` data-rft="flag"${value ? " checked" : ""}> ${lbl}</label>`;
+      return `<div class="lk-field lk-field-flag" data-rf="${name}" data-rft="flag">`
+        + `<label class="lk-check"><input type="checkbox" data-val${value ? " checked" : ""}>`
+        + `<span>${esc(f.label)}</span></label>${lkHint(f)}</div>`;
     }
     if (t === "number") {
-      const step = spec.float ? "0.01" : "1";
-      return `<label class="tl-prop">${lbl}${tip}<input type="number" data-rf="${esc(name)}" data-rft="number"`
-        + ` step="${step}"${spec.min != null ? ` min="${spec.min}"` : ""}`
-        + `${spec.max != null ? ` max="${spec.max}"` : ""}`
-        + ` value="${esc(value == null ? "" : value)}"></label>`;
+      return `<div class="lk-field" data-rf="${name}" data-rft="number">`
+        + `<label class="lk-label" for="${id}">${esc(f.label)}</label>`
+        + `<input type="number" class="lk-input lk-input-num" id="${id}" data-val`
+        + ` step="${f.float ? "0.01" : "1"}"${f.min != null ? ` min="${f.min}"` : ""}`
+        + `${f.max != null ? ` max="${f.max}"` : ""}`
+        + ` value="${esc(value == null ? "" : value)}">${lkHint(f)}</div>`;
     }
-    if (t === "picture") {
-      // One picture. It would otherwise fall through to a plain text box,
-      // which works -- the gate takes a string either way -- but gives no
-      // clue that a subject is allowed, so it reads as a field for a URL,
-      // which is the one thing it will not accept.
-      return `<label class="tl-prop">${lbl}`
-        + `<span class="tl-prop-hint">an asset you own, or a subject to find</span>`
-        + `<input type="text" maxlength="80" data-rf="${esc(name)}" data-rft="picture"`
-        + ` value="${esc(value == null ? "" : value)}"></label>`;
+    if (t === "lines" || t === "pictures" || t === "rows") {
+      // A list you add to and take from, one box per thing. This used to
+      // be a single text box with "one per line" beside it -- and for a
+      // table, "detail | score | title", with the columns in alphabetical
+      // order and the pipes left for the person to type.
+      const list = Array.isArray(value) ? value : [];
+      const cap = lkCap(f);
+      const one = f.item || (t === "rows" ? "row" : "line");
+      const body = t === "rows"
+        ? list.map((r, i) => lkRow(f, r, i + 1)).join("")
+        : list.map((v, i) => lkItem(f, v, i + 1)).join("");
+      const legend = t === "rows"
+        ? `<ul class="lk-legend">` + (f.cols || []).filter((c) => c.hint).map((c) =>
+          `<li><b>${esc(c.label)}</b> ${esc(c.hint)}</li>`).join("") + `</ul>`
+        : "";
+      return `<div class="lk-field lk-field-list" data-rf="${name}" data-rft="${t}" data-cap="${cap}">`
+        + `<div class="lk-label">${esc(f.label)}<span class="lk-count" data-count></span></div>`
+        + lkHint(f) + legend
+        + `<div class="lk-list" data-list>${body}</div>`
+        + `<button type="button" class="lk-add" data-act="lk-add">+ Add ${/^[aeiou]/i.test(one) ? "an" : "a"} ${esc(one)}</button>`
+        + `</div>`;
     }
-    if (t === "lines" || t === "pictures") {
-      const cap = t === "lines" ? (spec.max_lines || 3) : (spec.max_items || 3);
-      const txt = Array.isArray(value) ? value.join("\n") : "";
-      const hint = t === "pictures"
-        ? `one per line — an asset you own, or a subject to find`
-        : (spec.hint || `one per line, up to ${cap}`);
-      return `<label class="tl-prop">${lbl}<span class="tl-prop-hint">${esc(hint)}</span>`
-        + `<textarea rows="${Math.min(6, cap + 1)}" data-rf="${esc(name)}" data-rft="${t}">${esc(txt)}</textarea></label>`;
-    }
-    if (t === "rows") {
-      // A table in a side panel, without building a spreadsheet: one row
-      // per line, columns separated by "|". Reads naturally for the
-      // shapes that actually use it -- a chart bar is "Mar | 24".
-      const cols = Object.keys(spec.cols || {});
-      const txt = (Array.isArray(value) ? value : [])
-        .map((r) => cols.map((k) => (r && r[k] != null ? r[k] : "")).join(" | ")).join("\n");
-      return `<label class="tl-prop">${lbl}`
-        + `<span class="tl-prop-hint">${esc(cols.join(" | "))} — one per line, up to ${spec.max_rows || 6}</span>`
-        + `<textarea rows="${Math.min(8, (spec.max_rows || 6) + 1)}" data-rf="${esc(name)}" data-rft="rows"`
-        + ` data-rfc="${esc(cols.join(","))}">${esc(txt)}</textarea></label>`;
-    }
-    return `<label class="tl-prop">${lbl}${tip}<input type="text" data-rf="${esc(name)}" data-rft="text"`
-      + `${spec.max ? ` maxlength="${spec.max}"` : ""} value="${esc(value == null ? "" : value)}"></label>`;
+    // "text" and "picture": one box.
+    const long = t === "text" && (f.max || 0) > 120;
+    const attrs = ` class="lk-input" id="${id}" data-val${f.max ? ` maxlength="${f.max}"` : ""}`
+      + ` placeholder="${esc(f.blank || "")}"`;
+    return `<div class="lk-field" data-rf="${name}" data-rft="${t === "picture" ? "picture" : "text"}">`
+      + `<label class="lk-label" for="${id}">${esc(f.label)}</label>`
+      + (long
+        ? `<textarea rows="3"${attrs}>${esc(value == null ? "" : value)}</textarea>`
+        : `<input type="text"${attrs} value="${esc(value == null ? "" : value)}">`)
+      + lkHint(f) + `</div>`;
   }
 
   function readFields(host) {
@@ -180,38 +247,88 @@
     host.querySelectorAll("[data-rf]").forEach((el) => {
       const name = el.getAttribute("data-rf");
       const t = el.getAttribute("data-rft");
-      if (t === "flag") { out[name] = el.checked; return; }
-      const raw = el.value;
+      if (t === "flag") { out[name] = el.querySelector("[data-val]").checked; return; }
       if (t === "number") {
+        const raw = el.querySelector("[data-val]").value;
         if (String(raw).trim() === "") return;
         const n = Number(raw);
         if (Number.isFinite(n)) out[name] = n;
         return;
       }
       if (t === "lines" || t === "pictures") {
-        const list = String(raw).split("\n").map((x) => x.trim()).filter(Boolean);
+        const list = Array.from(el.querySelectorAll("[data-item]"))
+          .map((i) => i.value.trim()).filter(Boolean);
         if (list.length) out[name] = list;
         return;
       }
       if (t === "rows") {
-        const cols = (el.getAttribute("data-rfc") || "").split(",").filter(Boolean);
-        const rows = String(raw).split("\n").map((line) => line.trim()).filter(Boolean)
-          .map((line) => {
-            const parts = line.split("|").map((x) => x.trim());
-            const row = {};
-            cols.forEach((k, i) => {
-              if (parts[i] === undefined || parts[i] === "") return;
-              const n = Number(parts[i]);
-              row[k] = (parts[i] !== "" && Number.isFinite(n)) ? n : parts[i];
-            });
-            return row;
+        const rows = [];
+        el.querySelectorAll(".lk-row").forEach((rowEl) => {
+          const row = {};
+          rowEl.querySelectorAll("[data-col]").forEach((c) => {
+            const k = c.getAttribute("data-col");
+            const ct = c.getAttribute("data-colt");
+            if (ct === "flag") { if (c.checked) row[k] = true; return; }
+            const raw = String(c.value).trim();
+            if (raw === "") return;        // an empty box is absent, never 0
+            if (ct === "number") {
+              const n = Number(raw);
+              if (Number.isFinite(n)) row[k] = n;
+              return;
+            }
+            row[k] = raw;
           });
+          if (Object.keys(row).length) rows.push(row);
+        });
         if (rows.length) out[name] = rows;
         return;
       }
+      const raw = el.querySelector("[data-val]").value;
       if (String(raw).trim() !== "") out[name] = raw;
     });
     return out;
+  }
+
+  // Renumber a list and say how full it is; the Add button goes quiet at
+  // the look's own limit instead of taking a line the gate would drop.
+  function lkRefreshList(fieldEl) {
+    const cap = Number(fieldEl.getAttribute("data-cap")) || 6;
+    const kids = Array.from(fieldEl.querySelector("[data-list]").children);
+    kids.forEach((k, i) => { const n = k.querySelector(".lk-num"); if (n) n.textContent = i + 1; });
+    const count = fieldEl.querySelector("[data-count]");
+    if (count) count.textContent = kids.length ? `${kids.length} of ${cap}` : `up to ${cap}`;
+    const add = fieldEl.querySelector('[data-act="lk-add"]');
+    if (add) add.disabled = kids.length >= cap;
+  }
+
+  function wireLookLists(host, byName) {
+    host.querySelectorAll(".lk-field-list").forEach(lkRefreshList);
+    host.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-act]");
+      if (!btn || !host.contains(btn)) return;
+      const act = btn.getAttribute("data-act");
+      if (act !== "lk-add" && act !== "lk-del") return;
+      const fieldEl = btn.closest(".lk-field-list");
+      if (!fieldEl) return;
+      const list = fieldEl.querySelector("[data-list]");
+      if (act === "lk-del") {
+        btn.closest(".lk-item, .lk-row").remove();
+      } else {
+        const f = byName[fieldEl.getAttribute("data-rf")];
+        const n = list.children.length + 1;
+        list.insertAdjacentHTML("beforeend", f.type === "rows" ? lkRow(f, {}, n) : lkItem(f, "", n));
+        const first = list.lastElementChild.querySelector("input[type=text], input[type=number]");
+        if (first) first.focus();
+      }
+      lkRefreshList(fieldEl);
+    });
+    // Enter in a list moves on to a new line, the way a list does.
+    host.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter" || !ev.target.matches("[data-item]")) return;
+      ev.preventDefault();
+      const add = ev.target.closest(".lk-field-list").querySelector('[data-act="lk-add"]');
+      if (add && !add.disabled) add.click();
+    });
   }
 
   // Where a look's content came from, when it came from somewhere: the
@@ -223,48 +340,72 @@
     let site = "";
     try { site = new URL(pv.link).hostname.replace(/^www\./, ""); } catch (e) { site = ""; }
     const when = String(pv.fetched_at || "").slice(0, 10);
-    return `<p class="tl-prop-hint">Result ${esc(pv.position || 1)} for “${esc(pv.query)}”`
+    return `<p class="lk-note">Showing result ${esc(pv.position || 1)} for “${esc(pv.query)}”`
       + (site ? ` · ${esc(site)}` : "") + (when ? ` · searched ${esc(when)}` : "") + `</p>`;
   }
 
-  function rejectedLines(dev) {
+  function rejectedLines(dev, labelOf) {
     const list = (dev && Array.isArray(dev.rejected)) ? dev.rejected : [];
-    return list.map((r) => `<p class="tl-prop-hint tl-prop-warn">Not used — ${esc(fieldLabel(r.field))} `
+    return list.map((r) => `<p class="lk-note lk-note-warn">Not used — ${esc(labelOf(r.field))} `
       + `“${esc(r.typed)}”: ${esc(r.why)}.</p>`).join("");
+  }
+
+  // The top of the panel: what this graphic IS, in words, before any of
+  // its settings. It used to be the component's id and nothing else.
+  function lookHead(meta, id) {
+    return `<hr class="tl-sep"><div class="lk-head">`
+      + `<div class="lk-title">${esc(meta && meta.title ? meta.title : id)}</div>`
+      + (meta && meta.about ? `<p class="lk-about">${esc(meta.about)}</p>` : "")
+      + `</div>`;
   }
 
   async function renderRemotionLookProps(host, c, api_) {
     const id = c.device.look_id;
-    host.innerHTML = `<hr class="tl-sep"><label class="tl-prop-sectlabel">🧩 ${esc(id)}</label>
-      <p class="tl-prop-hint">Reading what this look takes…</p>`;
+    host.innerHTML = lookHead(null, id) + `<p class="lk-hint">Reading what this graphic takes…</p>`;
     let meta;
     try {
       meta = await lookFields(id);
     } catch (e) {
-      host.innerHTML = `<hr class="tl-sep"><label class="tl-prop-sectlabel">🧩 ${esc(id)}</label>
-        <p class="tl-prop-hint">Could not load its fields: ${esc(e.message)}</p>`;
+      host.innerHTML = lookHead(null, id)
+        + `<p class="lk-note lk-note-warn">Could not load its settings: ${esc(e.message)}</p>`;
       return;
     }
     if (!meta.editable) {
       // The ten shaders. Saying so beats an empty form.
-      host.innerHTML = `<hr class="tl-sep"><label class="tl-prop-sectlabel">🧩 ${esc(id)}</label>
-        <p class="tl-prop-hint">A background — it draws no words, so there is nothing to type.</p>`;
+      host.innerHTML = lookHead(meta, id);
       return;
     }
     const content = c.device.content || {};
-    const names = Object.keys(meta.fields);
-    host.innerHTML = `<hr class="tl-sep"><label class="tl-prop-sectlabel">🧩 ${esc(id)}</label>`
-      + provenanceLine(c.device) + rejectedLines(c.device)
-      + names.map((n) => fieldControl(n, meta.fields[n], content[n])).join("")
-      + (meta.slow
-        ? `<p class="tl-prop-hint">This one is slow to draw — give it a few minutes after Apply.</p>`
+    const fields = lookFieldList(meta);
+    const byName = {};
+    fields.forEach((f) => { byName[f.name] = f; });
+    const labelOf = (n) => (byName[n] ? byName[n].label : fieldLabel(n));
+    const main = fields.filter((f) => !f.more);
+    const more = fields.filter((f) => f.more);
+    // The fold opens by itself when something inside it is already set,
+    // so a value is never changed from behind a closed door.
+    const moreSet = more.some((f) => {
+      const v = content[f.name];
+      return Array.isArray(v) ? v.length : (v != null && v !== "" && v !== false);
+    });
+    host.innerHTML = lookHead(meta, id)
+      + provenanceLine(c.device) + rejectedLines(c.device, labelOf)
+      + `<div class="lk-fields">` + main.map((f) => fieldControl(f, content[f.name])).join("") + `</div>`
+      + (more.length
+        ? `<details class="lk-more"${moreSet ? " open" : ""}><summary>${esc(meta.more_label || "More options")}`
+          + `<span>${more.length} optional</span></summary>`
+          + `<div class="lk-fields">` + more.map((f) => fieldControl(f, content[f.name])).join("") + `</div></details>`
         : "")
-      + `<button type="button" class="btn btn-secondary btn-block" data-act="lookapply">Apply changes</button>`;
+      + `<button type="button" class="btn btn-secondary btn-block lk-apply" data-act="lookapply">Apply changes</button>`
+      + `<p class="lk-foot">The video only changes when you press Apply. `
+      + (meta.slow ? `This one is slow to draw — give it a few minutes.` : `It takes about half a minute to redraw.`)
+      + `</p>`;
+    wireLookLists(host, byName);
 
     host.querySelector('[data-act="lookapply"]').onclick = async (ev) => {
       const btn = ev.currentTarget;
       btn.disabled = true;
-      btn.textContent = meta.slow ? "Rendering (minutes)…" : "Rendering…";
+      btn.textContent = meta.slow ? "Redrawing (minutes)…" : "Redrawing…";
       try {
         const d = await post("/looks/render", {
           look_id: id,

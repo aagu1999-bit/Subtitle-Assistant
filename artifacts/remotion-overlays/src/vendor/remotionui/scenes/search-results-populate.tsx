@@ -7,10 +7,18 @@
  * Not installed with the remotion-ui CLI, for two reasons: remotionui.com
  * is unreachable from this build environment (the egress proxy refuses
  * it), and the CLI posts usage telemetry. These files came from
- * raw.githubusercontent.com instead. The ONLY edit is the import paths --
+ * raw.githubusercontent.com instead. The import paths are rewritten --
  * RemotionUI ships "@/remotion/..." aliases and this project has no "@/"
- * alias, so they are rewritten relative. Nothing else is changed, so
- * updating is a re-download plus the same rewrite.
+ * alias -- and there is ONE local change, marked LOCAL CHANGE below:
+ *
+ *   `score` is optional. Upstream requires it and draws
+ *   Math.round(score * 100) for every row, so a row with no score drew the
+ *   literal text "NaN" and sorted unpredictably. A list of names somebody
+ *   said out loud has no relevance score, and inventing one to fill the
+ *   column would put a made-up number on screen. So a row without a score
+ *   draws no number and keeps its place.
+ *
+ * Updating is a re-download, the import rewrite, and that change again.
  */
 import { loadFont } from "@remotion/google-fonts/Inter";
 import {
@@ -37,9 +45,17 @@ export type SearchResult = {
    * Relevance, 0–1. Results arrive in the order given — the order of this
    * array is the order the index streamed them back — and then re-rank by
    * score, so a low-scoring first arrival visibly falls.
+   *
+   * LOCAL CHANGE: optional. Without one the row draws no number.
    */
-  score: number;
+  score?: number;
 };
+
+/** LOCAL CHANGE: a score that can be drawn and sorted on, or null. */
+const scoreOf = (result: SearchResult): number | null =>
+  typeof result.score === "number" && Number.isFinite(result.score)
+    ? result.score
+    : null;
 
 export type SearchResultsPopulateProps = {
   /** Text typed into the field. */
@@ -180,8 +196,10 @@ export const SearchResultsPopulate: React.FC<SearchResultsPopulateProps> = ({
 
   // Final placement: highest score first. Ties keep arrival order, so the list
   // is stable rather than shuffling on equal relevance.
+  // LOCAL CHANGE: rows without a score sort after the scored ones and keep
+  // arrival order among themselves, so a list with no scores does not move.
   const ranked = results
-    .map((result, index) => ({ index, score: result.score }))
+    .map((result, index) => ({ index, score: scoreOf(result) ?? -1 }))
     .sort((a, b) => b.score - a.score || a.index - b.index);
   const rankOf = results.map(
     (_, index) => ranked.findIndex((entry) => entry.index === index),
@@ -410,17 +428,20 @@ export const SearchResultsPopulate: React.FC<SearchResultsPopulateProps> = ({
                   </span>
                 ) : null}
 
-                <span
-                  style={{
-                    flexShrink: 0,
-                    color: isTop && lit > 0.5 ? accentColor : palette.dim,
-                    fontSize: 17 * u,
-                    fontWeight: 600,
-                    fontVariantNumeric: "tabular-nums",
-                  }}
-                >
-                  {Math.round(result.score * 100)}
-                </span>
+                {/* LOCAL CHANGE: no score, no number. */}
+                {scoreOf(result) === null ? null : (
+                  <span
+                    style={{
+                      flexShrink: 0,
+                      color: isTop && lit > 0.5 ? accentColor : palette.dim,
+                      fontSize: 17 * u,
+                      fontWeight: 600,
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    {Math.round((scoreOf(result) as number) * 100)}
+                  </span>
+                )}
               </div>
             );
           })}

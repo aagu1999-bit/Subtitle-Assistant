@@ -48,6 +48,7 @@ import qa  # noqa: E402
 import taste  # noqa: E402
 import serp_card  # noqa: E402
 import clip_brief  # noqa: E402
+import look_copy  # noqa: E402
 
 # ---- Local env auto-load ----
 # Loads KEY=VALUE pairs from .env / .env.local in the project root so Flask
@@ -23097,9 +23098,17 @@ def looks_fields():
     rec = _remotion_rec_by_id(request.args.get("id") or "")
     if rec is None:
         return jsonify({"error": "Unknown look"}), 404
+    said = look_copy.describe(rec)
     return jsonify({
         "id": rec["id"], "engine": "remotion",
         "fields": rec.get("fields") or {},
+        # The same fields as the panel should SHOW them: in the recipe's
+        # order (a JSON object arrives alphabetical, which is how "Count
+        # label" came to sit above "Query"), each with a label that says
+        # what it is, where on the graphic it lands, and what is drawn if
+        # it is left empty. `fields` above stays as the raw spec.
+        "title": said["title"], "about": said["about"],
+        "more_label": said["more_label"], "list": said["fields"],
         # The ten shaders declare nothing because they draw no text. The
         # panel needs to tell that apart from a look it failed to load.
         "editable": bool(rec.get("fields")),
