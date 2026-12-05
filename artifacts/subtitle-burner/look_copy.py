@@ -357,11 +357,17 @@ LOOKS.update({
     },
     "InstagramFollow": {
         "title": "Instagram follow card",
-        "about": "A profile with a Follow button that gets tapped.",
+        "about": "A profile with a Follow button that gets tapped. The circle "
+                 "shows the first letter of the name — it cannot take a photo yet.",
+        "fields": {"name": {"hint": "The bold name. Short names fit on one line; "
+                                    "longer ones wrap."}},
     },
     "TiktokFollow": {
         "title": "TikTok follow card",
-        "about": "A profile with a Follow button that gets tapped.",
+        "about": "A profile with a Follow button that gets tapped. The circle "
+                 "shows the first letter of the name — it cannot take a photo yet.",
+        "fields": {"name": {"hint": "The bold name. Short names fit on one line; "
+                                    "longer ones wrap."}},
     },
     "XPost": {
         "title": "X post",

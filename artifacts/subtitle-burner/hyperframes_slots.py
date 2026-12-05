@@ -113,7 +113,8 @@ LOOKS: dict[str, dict] = {
         "headline": _text(60, "Your headline", ("id", "nt-headline")),
         "label": _text(14, "Breaking", ("id", "nt-label")),
         "desk": _text(24, "", ("cls", "nt-desk", 0)),
-        "time": _text(12, "", ("id", "nt-time")),
+        # A pill with its own background: left empty it is still a pill.
+        "time": {**_text(12, "", ("id", "nt-time")), "hide_empty": True},
         "items": {"type": "lines", "max_lines": 4, "max": 70,
                   "ghost": ["Your first ticker line", "Your second ticker line"],
                   "at": [("ticker", "nt-ticker-track")]},
@@ -195,7 +196,7 @@ NATIVE: dict[str, dict] = {
     "HyperTitle": {"fields": {"text": {"type": "text", "max": 48}}},
 }
 
-_KEYS_NOT_FOR_THE_GATE = ("ghost", "at")
+_KEYS_NOT_FOR_THE_GATE = ("ghost", "at", "hide_empty")
 
 
 def fields_for(name: str) -> dict:
@@ -357,6 +358,7 @@ def apply(page: str, name: str, values: dict | None) -> tuple[str, dict]:
         return page, {}
     given = {k: v for k, v in (values or {}).items() if k in look["fields"]}
     variables: dict = {}
+    hidden: list[str] = []
     # The profile picture is the registry's own: its maker's logo, on what
     # is about to be somebody else's follow card. There is no picture field
     # here yet, so the circle gets the name's initial instead.
@@ -373,6 +375,11 @@ def apply(page: str, name: str, values: dict | None) -> tuple[str, dict]:
                 variables[patch[1]] = value
             else:
                 page, _ = _put(page, patch, value)
+                if not value and spec.get("hide_empty") and patch[0] in ("id", "cls"):
+                    hidden.append(("#" if patch[0] == "id" else ".") + patch[1])
+    if hidden:
+        rule = "<style>" + ", ".join(hidden) + " { display: none !important; }</style>"
+        page = page.replace("</head>", rule + "</head>", 1) if "</head>" in page else rule + page
     for patch, source, make in look.get("derived", ()):
         page, _ = _put(page, patch, make(given.get(source)))
     for old, new in look.get("always", ()):

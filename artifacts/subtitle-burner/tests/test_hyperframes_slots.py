@@ -175,6 +175,14 @@ def test_the_ticker_carries_only_the_lines_given():
     assert "nt-metric\">" not in page
 
 
+def test_an_empty_clock_does_not_leave_its_pill_behind():
+    page, _ = hs.apply(_page("news-ticker"), "news-ticker", {"headline": "Clubs are back"})
+    assert "#nt-time { display: none !important; }" in page
+    timed, _ = hs.apply(_page("news-ticker"), "news-ticker",
+                        {"headline": "Clubs are back", "time": "09:41"})
+    assert "display: none !important" not in timed and ">09:41</div>" in timed
+
+
 def test_an_unknown_composition_is_left_alone():
     assert hs.apply("<p>x</p>", "not-a-look", {"name": "A"}) == ("<p>x</p>", {})
 
@@ -182,7 +190,7 @@ def test_an_unknown_composition_is_left_alone():
 def test_the_gate_never_sees_where_things_are():
     for name in hs.LOOKS:
         for spec in hs.fields_for(name).values():
-            assert "at" not in spec and "ghost" not in spec
+            assert not {"at", "ghost", "hide_empty"} & set(spec)
 
 
 # ---- the app ----------------------------------------------------------------
