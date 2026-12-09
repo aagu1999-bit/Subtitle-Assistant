@@ -54,6 +54,7 @@ import path_suggest  # noqa: E402
 import cast as cast_rules  # noqa: E402
 import type_profile  # noqa: E402
 import speaker_tidy  # noqa: E402
+import speaker_listen  # noqa: E402
 
 # ---- Local env auto-load ----
 # Loads KEY=VALUE pairs from .env / .env.local in the project root so Flask
@@ -2824,6 +2825,7 @@ def diarize_audio(
     on_pass=None,
     words: list | None = None,
     seen_people: int | None = None,
+    heard_people: int | None = None,
 ) -> list[dict]:
     """Run pyannote speaker diarization and return a list of segments:
     [{start, end, speaker}]  where speaker is "SPEAKER_00", "SPEAKER_01", ...
@@ -2855,6 +2857,10 @@ def diarize_audio(
     voice that never holds a phrase of its own is not counted. *seen_people*
     is how many people the picture shows; see _choose_auto_result. Neither
     is used when you chose the count or the sensitivity yourself.
+
+    *heard_people* is how many people a model that listened to the clip
+    found talking (see speaker_listen). This run is then the second
+    opinion, not the count: one pass, for at most that many voices.
     """
     import torch
 
@@ -2919,6 +2925,21 @@ def diarize_audio(
             call_kwargs["max_speakers"] = picture_limit
             print(f"[diarize] {seen} people in the picture; listening for "
                   f"at most {picture_limit}", flush=True)
+        try:
+            heard = int(heard_people) if (auto and heard_people) else None
+        except (TypeError, ValueError):
+            heard = None
+        if heard and heard > 0:
+            # Somebody already listened and counted. Climbing the ladder to
+            # work the count out again would cost two passes and settle
+            # nothing.
+            ladder = ladder[:1]
+            if not user_ceiling and \
+                    int(call_kwargs.get("min_speakers") or 0) <= heard:
+                picture_limit = None
+                call_kwargs["max_speakers"] = heard
+            print(f"[diarize] {heard} people heard by the listener; one "
+                  f"pass as the second opinion", flush=True)
         passes: list[dict] = []
         lost: list[str] = []
         for i, level in enumerate(ladder):
@@ -3015,6 +3036,7 @@ def diarize_audio(
                 # What else was consulted, so the answer can be checked.
                 "seen_people": seen,
                 "picture_limit": picture_limit,
+                "heard_people": heard if (heard and heard > 0) else None,
                 "sound_bed": bool(bed and bed["bed"]) if bed else None,
                 "checked_against_words": bool(auto and words),
                 "passes": [{k: v for k, v in p.items() if k != "_segments"}
@@ -3173,8 +3195,14 @@ def analyze_reframe(
     progress_cb=None,
     words: list | None = None,
     seen_people: int | None = None,
+    listen=None,
 ) -> dict:
     """End-to-end analysis: diarization + face tracking + overlap detection.
+
+    *listen*, when given, is a call that asks a model that can hear who
+    says each line (see speaker_listen) and returns what it heard, or
+    raises. It runs first; the voice analyser then runs once as the second
+    opinion. If it raises, the voice analyser's answer stands as before.
 
     Diarization (torch) and face sampling (MediaPipe/OpenCV) run in parallel
     so wall-clock time is closer to max(diar, faces) instead of sum.
@@ -3235,7 +3263,19 @@ def analyze_reframe(
                       f"working out how many people are speaking "
                       f"(pass {i + 1} of up to {total})")
 
+    heard_box: dict = {}
+    fut_listen = None
+
     def _run_diar():
+        heard_n = None
+        if listen:
+            try:
+                heard_box["heard"] = (fut_listen.result() if fut_listen is not None
+                                      else listen())
+                heard_n = len(heard_box["heard"].get("people") or []) or None
+            except Exception as e:               # noqa: BLE001
+                heard_box["why"] = str(e)[:300] or type(e).__name__
+                print(f"[listen] not used: {heard_box['why']}", flush=True)
         return diarize_audio(
             video_path,
             sensitivity=sensitivity,
@@ -3246,6 +3286,7 @@ def analyze_reframe(
             on_pass=_diar_pass_cb,
             words=words,
             seen_people=seen_people,
+            heard_people=heard_n,
         )
 
     def _run_faces():
@@ -3255,7 +3296,9 @@ def analyze_reframe(
 
     try:
         if deps["faces_ok"]:
-            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="reframe") as pool:
+            with ThreadPoolExecutor(max_workers=3, thread_name_prefix="reframe") as pool:
+                if listen:
+                    fut_listen = pool.submit(listen)
                 fut_diar = pool.submit(_run_diar)
                 fut_faces = pool.submit(_run_faces)
                 for fut in as_completed([fut_diar, fut_faces]):
@@ -3289,6 +3332,19 @@ def analyze_reframe(
         stop_hb.set()
 
     overlaps = find_overlap_regions(diar)
+    diar_voice = None
+    if heard_box.get("heard") and words:
+        try:
+            listened, overlaps_l, info = _apply_listening(
+                words, heard_box["heard"], diar)
+            if not listened:
+                raise ValueError("nobody was heard talking")
+            diar_voice, diar, overlaps = diar, listened, overlaps_l
+            detection["listen"] = info
+        except Exception as e:                   # noqa: BLE001
+            detection["listen"] = {"used": False, "why": str(e)[:300]}
+    elif heard_box.get("why"):
+        detection["listen"] = {"used": False, "why": heard_box["why"]}
     speakers = sorted({s["speaker"] for s in diar}, key=_speaker_sort_key)
     face_hit_frames = sum(1 for s in faces if (s.get("faces") or []))
     face_box_total = sum(len(s.get("faces") or []) for s in faces)
@@ -3313,6 +3369,9 @@ def analyze_reframe(
     _progress(90, "caching speaker map")
     return {
         "diarization": diar,
+        # The voice analyser's own answer, kept when the listener's was
+        # used instead, so the two can be set side by side later.
+        **({"diarization_voice": diar_voice} if diar_voice is not None else {}),
         "overlaps": overlaps,
         "faces": faces,
         "stats": {
@@ -4133,7 +4192,7 @@ def build_ass(words, style: dict, video_w: int, video_h: int, emoji_rules: dict 
     # hand correction included) is never replaced.
     if diarization and any(isinstance(w, dict) and not w.get("speaker")
                            for w in words):
-        guessed = speaker_tidy.settle(assign_speakers_to_words(words, diarization))
+        guessed = _words_stamped_from(words, diarization)
         words = [g if (isinstance(w, dict) and not w.get("speaker")
                        and g.get("speaker")) else w
                  for w, g in zip(words, guessed)]
@@ -7073,6 +7132,305 @@ def _gemini_vision_call(prompt: str, images: list) -> dict:
         raise RuntimeError(f"Gemini returned an unexpected response: {e}")
 
 
+# ---- Listening for who says each line ----
+#
+# See speaker_listen. The recording goes to a model that takes sound, with
+# the transcript as numbered lines; the answer is who says each line. The
+# voice analyser then runs once as a second opinion.
+#
+# This needs a model that can hear, which today means the Google key --
+# whichever provider writes the text. Without it, or when anything here
+# fails, Analyze carries on exactly as it did before.
+
+SPEAKER_LISTEN = os.environ.get("SPEAKER_LISTEN", "1") != "0"
+SPEAKER_LISTEN_MODEL = (os.environ.get("SPEAKER_LISTEN_MODEL") or "").strip() or GEMINI_MODEL
+# Up to this long the picture is sent with the sound. Past it, sound alone
+# (about a tenth of the cost) and the notes already made from still frames.
+SPEAKER_LISTEN_PICTURE_SECONDS = float(
+    os.environ.get("SPEAKER_LISTEN_PICTURE_SECONDS") or 120)
+# Longer than this is not listened to at all.
+SPEAKER_LISTEN_MAX_SECONDS = float(
+    os.environ.get("SPEAKER_LISTEN_MAX_SECONDS") or 7200)
+# Bytes of media per request, before base64. The request cap is 20 MB.
+_LISTEN_MEDIA_LIMIT = 13 * 1024 * 1024
+
+
+def _speaker_listen_ready() -> tuple[bool, str]:
+    """(can listen, why not)."""
+    if not SPEAKER_LISTEN:
+        return False, "it is turned off (SPEAKER_LISTEN=0)"
+    if not (os.environ.get("GEMINI_API_KEY") or "").strip():
+        return False, ("no Google key is set (GEMINI_API_KEY), and listening "
+                       "needs a model that takes sound")
+    return True, ""
+
+
+def _listen_path(job_id: str) -> Path:
+    return UPLOAD_DIR / f"{job_id}_listen.json"
+
+
+def _listen_key(words: list, exact, most) -> str:
+    """Changes when the words, the model or the limits do."""
+    body = [speaker_listen.VERSION, SPEAKER_LISTEN_MODEL, exact or 0, most or 0,
+            [(w.get("word") or w.get("text") or "",
+              round(float(w.get("start") or 0), 2))
+             for w in words if isinstance(w, dict)]]
+    return hashlib.sha1(json.dumps(body, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _listen_media(video_path: Path, stem: str, *, start: float = 0.0,
+                  length: float | None = None,
+                  picture: bool = False) -> tuple[Path, str, str]:
+    """A small copy of the recording to send: (file, mime type, what it is).
+
+    The picture is tried first when asked for and dropped if the file comes
+    out too big. The sound falls back through three encoders, because which
+    ones an ffmpeg build carries is not something to find out by failing.
+    """
+    cut = (["-ss", f"{start:.3f}"] if start > 0 else []) + ["-i", str(video_path)]
+    if length:
+        cut += ["-t", f"{length:.3f}"]
+    sound = ["-ac", "1", "-ar", "16000"]
+    tries = []
+    if picture:
+        tries.append((".listen.mp4", "video/mp4", "sound and picture", [
+            "-vf", "scale='if(gt(iw,ih),-2,360)':'if(gt(iw,ih),360,-2)',fps=5",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+            "-pix_fmt", "yuv420p", *sound, "-c:a", "aac", "-b:a", "48k",
+            "-movflags", "+faststart"]))
+    tries += [
+        (".listen.mp3", "audio/mp3", "sound",
+         ["-vn", *sound, "-c:a", "libmp3lame", "-b:a", "32k"]),
+        (".listen.flac", "audio/flac", "sound", ["-vn", *sound, "-c:a", "flac"]),
+        (".listen.wav", "audio/wav", "sound", ["-vn", *sound, "-c:a", "pcm_s16le"]),
+    ]
+    for suffix, mime, sent, args in tries:
+        out = UPLOAD_DIR / f"{stem}{suffix}"
+        try:
+            proc = subprocess.run([FFMPEG, "-y", *cut, *args, str(out)],
+                                  capture_output=True, text=True)
+            if proc.returncode == 0 and out.exists() \
+                    and 0 < out.stat().st_size <= _LISTEN_MEDIA_LIMIT:
+                return out, mime, sent
+        except OSError:
+            pass
+        _safe_unlink(out)
+    raise RuntimeError("could not make a copy of the sound small enough to send")
+
+
+def _gemini_listen_call(prompt: str, media: bytes, mime: str) -> dict:
+    """One recording and one question in, parsed JSON out. Raises on failure."""
+    import requests
+
+    api_key = os.environ.get("GEMINI_API_KEY", "")
+    if not api_key:
+        raise RuntimeError("Gemini is not configured (GEMINI_API_KEY not set).")
+    url = f"{_GEMINI_BASE_URL}/{SPEAKER_LISTEN_MODEL}:generateContent?key={api_key}"
+    body = {
+        "contents": [{"role": "user", "parts": [
+            {"inline_data": {"mime_type": mime,
+                             "data": base64.b64encode(media).decode("ascii")}},
+            {"text": prompt}]}],
+        "generationConfig": {"temperature": 0,
+                             "responseMimeType": "application/json"},
+    }
+    resp = None
+    for attempt in range(2):
+        try:
+            resp = requests.post(url, json=body, timeout=300)
+        except requests.RequestException as e:
+            # Not str(e): it carries the URL, and the URL carries the key.
+            if attempt:
+                raise RuntimeError(
+                    f"could not reach the model ({type(e).__name__})") from None
+            time.sleep(3)
+            continue
+        if resp.status_code == 200:
+            break
+        if attempt or resp.status_code not in (429, 500, 502, 503, 504):
+            raise RuntimeError(
+                f"the model refused the recording ({resp.status_code}): "
+                f"{resp.text[:300]}")
+        time.sleep(4)
+    try:
+        parts = resp.json()["candidates"][0]["content"]["parts"]
+        text = "".join(p.get("text") or "" for p in parts
+                       if isinstance(p, dict) and not p.get("thought"))
+    except (KeyError, IndexError, ValueError, AttributeError, TypeError) as e:
+        raise RuntimeError(f"the model's reply was not in the usual shape: {e}")
+    try:
+        return _loads_model_json(text)
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"the model's reply was not JSON: {e}")
+
+
+def _listen_to_speakers(job_id: str, video_path: Path, words: list, *,
+                        exact: int | None = None, most: int | None = None,
+                        say=None) -> dict:
+    """Ask who says each line of this job's transcript. Raises when it
+    cannot; the caller falls back to the voice analyser alone.
+
+    Returns {"labels": speaker per word, "checks": doubt per word,
+    "people": [{id, description, where}], "lines", "unsure", "sent",
+    "parts", "model", "seconds", "cached"}. The two lists are as long as
+    *words*.
+    """
+    lines_ = speaker_listen.lines(words)
+    if not lines_:
+        raise ValueError("there are no words to label")
+    span = lines_[-1]["end"]
+    if span > SPEAKER_LISTEN_MAX_SECONDS:
+        raise ValueError(
+            f"the recording is {span / 60:.0f} minutes long, past the "
+            f"{SPEAKER_LISTEN_MAX_SECONDS / 60:.0f}-minute limit for listening")
+    exact = int(exact) if exact and int(exact) > 0 else None
+    most = int(most) if most and int(most) > 0 else None
+    key = _listen_key(words, exact, most)
+    try:
+        stored = json.loads(_listen_path(job_id).read_text(encoding="utf-8"))
+        if stored.get("key") == key and \
+                len(stored["heard"]["labels"]) == len(words):
+            return dict(stored["heard"], cached=True)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+    parts_ = speaker_listen.parts(lines_)
+    whole = len(parts_) == 1
+    picture = whole and span <= SPEAKER_LISTEN_PICTURE_SECONDS
+    on_screen = ""
+    if not picture:
+        try:
+            on_screen = clip_brief.as_prompt_text(_job_clip_brief(job_id)) or ""
+        except Exception:                        # noqa: BLE001
+            on_screen = ""
+    t0 = time.time()
+    readings: list = []
+    known = None
+    sent = "sound"
+    for k, part in enumerate(parts_):
+        if say:
+            try:
+                say(k, len(parts_))
+            except Exception:                    # noqa: BLE001
+                pass
+        start = 0.0 if whole else max(0.0, part["start"] - 1.0)
+        length = None if whole else part["end"] + 1.0 - start
+        path, mime, sent = _listen_media(
+            video_path, f"{job_id}.{k}", start=start, length=length,
+            picture=picture)
+        try:
+            media = path.read_bytes()
+        finally:
+            _safe_unlink(path)
+        question = speaker_listen.prompt(
+            part["lines"], picture=(mime == "video/mp4"), offset=start,
+            known=known, on_screen=on_screen, exact=exact, most=most)
+        readings.append(speaker_listen.read(
+            _gemini_listen_call(question, media, mime), part["lines"]))
+        so_far = speaker_listen.join(readings, parts_[:k + 1])
+        known = {"people": so_far["people"], "who": so_far["who"]}
+    reading = speaker_listen.join(readings, parts_)
+
+    n = len(reading["people"])
+    if exact and n != exact:
+        raise ValueError(f"it heard {n} {'person' if n == 1 else 'people'} "
+                         f"talking, but Speakers is set to {exact}")
+    if most and n > most:
+        raise ValueError(f"it heard {n} people talking, but Speakers is "
+                         f"limited to {most}")
+    labels, checks, names = speaker_listen.per_word(words, lines_, reading)
+    heard = {
+        "labels": labels,
+        "checks": checks,
+        "people": [{"id": names[p["id"]], "description": p.get("description") or "",
+                    "where": p.get("where") or "unknown"}
+                   for p in reading["people"] if p["id"] in names],
+        "lines": len(lines_),
+        "unsure": len(reading["unsure"]),
+        "sent": sent,
+        "parts": len(parts_),
+        "model": SPEAKER_LISTEN_MODEL,
+        "seconds": round(time.time() - t0, 1),
+    }
+    try:
+        _listen_path(job_id).write_text(
+            json.dumps({"key": key, "heard": heard}), encoding="utf-8")
+    except OSError:
+        pass
+    ai_logger.info(
+        f"[{job_id}] listened ({sent}, {len(parts_)} part(s), "
+        f"{heard['seconds']}s): {len(heard['people'])} people over "
+        f"{len(lines_)} lines, {heard['unsure']} unsure")
+    return dict(heard, cached=False)
+
+
+def _apply_listening(words: list, heard: dict, voice_diar: list) -> tuple:
+    """Turn what was heard into the segments everything else reads, and set
+    it beside the voice analyser's own answer.
+
+    Returns (segments, overlaps, info). A line the two witnesses give to
+    different people is marked to be checked, as is one the listener was
+    unsure of itself.
+    """
+    labels = list(heard.get("labels") or [])
+    checks = list(heard.get("checks") or [])
+    if len(labels) != len(words) or len(checks) != len(words):
+        raise ValueError("the words changed while the clip was being listened to")
+    lines_ = speaker_listen.lines(words)
+    bare = [{k: v for k, v in w.items() if k not in ("speaker", "spk_check")}
+            if isinstance(w, dict) else w for w in words]
+    voice_words = speaker_tidy.settle(
+        assign_speakers_to_words(bare, voice_diar or []))
+    both = speaker_listen.compare(words, lines_, labels, voice_words)
+    off = set(both["lines"])
+    to_check = 0
+    for ln in lines_:
+        if ln["n"] in off:
+            for i in ln["idx"]:
+                if labels[i]:
+                    checks[i] = True
+        if any(checks[i] for i in ln["idx"]):
+            to_check += 1
+    segs = speaker_listen.segments(words, labels, checks)
+    # Two people at once is something only the voice analyser reports.
+    # Keep those windows, under the names the people now have.
+    overlaps = []
+    for o in find_overlap_regions(voice_diar or []):
+        who = sorted({both["voice_is"].get(x) for x in o.get("speakers") or []}
+                     - {None})
+        if len(who) >= 2:
+            overlaps.append(dict(o, speakers=who))
+    info = {
+        "used": True,
+        "people": heard.get("people") or [],
+        "lines": heard.get("lines") or len(lines_),
+        "agree": both["agree"],
+        "differ": both["differ"],
+        "no_second_opinion": both["silent"],
+        "unsure": heard.get("unsure") or 0,
+        "to_check": to_check,
+        "voice_people": both["voice_people"],
+        "sent": heard.get("sent"),
+        "parts": heard.get("parts"),
+        "model": heard.get("model"),
+        "seconds": heard.get("seconds"),
+        "cached": bool(heard.get("cached")),
+    }
+    return segs, overlaps, info
+
+
+def _words_stamped_from(words: list, diar: list) -> list:
+    """Copies of *words* with the speaker from *diar* on each.
+
+    The voice analyser's segments are checked against the phrases, because
+    it slips mid-sentence. The listener's are already line by line, and are
+    taken as they are.
+    """
+    if speaker_listen.made_these(diar):
+        return speaker_listen.stamp(words, diar)
+    return speaker_tidy.settle(assign_speakers_to_words(words, diar))
+
+
 # ---- Post-render QA ----
 
 AUTO_QA = os.environ.get("AUTO_QA", "1") != "0"
@@ -7321,6 +7679,22 @@ def analyze_reframe_job(
         if "Reframe analysis failed" in prev_err or "reframe" in prev_err.lower():
             jobs[job_id]["error"] = None
         _progress(10, "analysing speakers")
+        words_now = jobs[job_id].get("words") or None
+        # Auto asks a model that can hear who says each line, and keeps the
+        # voice analyser as the second opinion. A sensitivity you picked by
+        # name is the voice analyser's own answer, as it always was.
+        listen = None
+        not_listening = ""
+        if words_now and _normalize_sensitivity(sensitivity) == "auto":
+            can, not_listening = _speaker_listen_ready()
+            if can:
+                def listen():
+                    def _say(k, total):
+                        _progress(14, "listening to who says each line"
+                                  + (f" (part {k + 1} of {total})" if total > 1 else ""))
+                    return _listen_to_speakers(
+                        job_id, video_path, words_now,
+                        exact=num_speakers, most=max_speakers, say=_say)
         result = analyze_reframe(
             video_path,
             num_speakers=num_speakers,
@@ -7330,9 +7704,14 @@ def analyze_reframe_job(
             progress_cb=_progress,
             # The two other witnesses to how many people there are: what
             # was said, and what the picture shows.
-            words=jobs[job_id].get("words") or None,
+            words=words_now,
             seen_people=_people_seen(job_id),
+            listen=listen,
         )
+        if listen is None and not_listening and SPEAKER_LISTEN:
+            det = (result.get("stats") or {}).get("speaker_detection")
+            if isinstance(det, dict):
+                det["listen"] = {"used": False, "why": not_listening}
         cache_path = UPLOAD_DIR / f"{job_id}_reframe.json"
         cache_path.write_text(json.dumps(result), encoding="utf-8")
         n_spk = _stamp_job_speakers(job_id, result.get("diarization") or [])
@@ -14228,6 +14607,9 @@ def _apply_speaker_fixes(words: list, fixes: dict) -> int:
         if not isinstance(w, dict):
             continue
         want = fixes.get(_word_key(w))
+        if want:
+            # Somebody looked at this word: it no longer needs checking.
+            w.pop("spk_check", None)
         if want and w.get("speaker") != want:
             w["speaker"] = want
             n += 1
@@ -14271,7 +14653,7 @@ def _spoken_with_fixes(job_id: str, diar: list) -> list:
     """
     job = jobs.get(job_id) or {}
     spoken = [dict(w) for w in (job.get("words") or []) if isinstance(w, dict)]
-    spoken = speaker_tidy.settle(assign_speakers_to_words(spoken, diar))
+    spoken = _words_stamped_from(spoken, diar)
     _apply_speaker_fixes(spoken, _load_speaker_fixes(job_id))
     return spoken
 
@@ -14296,7 +14678,7 @@ def _stamp_job_speakers(job_id: str, diarization: list | None = None) -> int:
         return 0
     # Phrase by phrase: a change of speaker for a word or two in the middle
     # of a sentence is the analyser slipping, not a second person talking.
-    stamped = speaker_tidy.settle(assign_speakers_to_words(words, diar))
+    stamped = _words_stamped_from(words, diar)
     # Hand corrections win over a fresh diarization, always. This is the
     # only place that replays them, so every stamping path -- per-source,
     # whole-edit, and anything added later -- preserves them for free.
@@ -14557,6 +14939,7 @@ def reassign_speakers(job_id: str):
         if not key:
             continue
         w["speaker"] = to
+        w.pop("spk_check", None)     # somebody looked: no longer in doubt
         fixes[key] = to
     _save_speaker_fixes(job_id, fixes)
     job["words"] = words

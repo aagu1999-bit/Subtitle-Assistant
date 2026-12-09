@@ -2727,7 +2727,47 @@ window.captionWordGroups = captionWordGroups;
 // numbers, and the whole reason this exists is that 2 was wrong. Saying
 // which pass produced the answer -- and what the other pass found -- turns
 // it from a verdict into evidence you can disagree with.
+// What the listening step found (speaker_listen.py): a model that hears the
+// clip says who speaks each line, and the voice analyser is the second
+// opinion. Said in full, because "2 speakers" alone cannot be judged.
+function describeSpeakerListening(l) {
+  if (!l) return "";
+  if (!l.used) {
+    return l.why
+      ? ` · could not listen to the clip (${l.why}), so this is the voice analyser alone`
+      : "";
+  }
+  const people = Array.isArray(l.people) ? l.people : [];
+  const n = people.length;
+  const who = people
+    .map((p) => String((p && p.description) || "").trim())
+    .filter(Boolean)
+    .map((d) => (d.length > 60 ? d.slice(0, 57) + "…" : d));
+  const compared = (Number(l.agree) || 0) + (Number(l.differ) || 0);
+  let second = "";
+  if (compared) {
+    second = ` · the voice analyser agreed on ${l.agree} of ${compared} lines`;
+  } else if (Number(l.voice_people) && Number(l.voice_people) !== n) {
+    second = ` · the voice analyser heard ${l.voice_people} ` +
+             `${Number(l.voice_people) === 1 ? "voice" : "voices"} and could ` +
+             `not tell these people apart`;
+  }
+  const check = Number(l.to_check)
+    ? ` · ${l.to_check} line${Number(l.to_check) === 1 ? "" : "s"} marked “?” to check`
+    : "";
+  return ` — listened to the clip (${l.sent || "sound"}) and heard ${n} ` +
+         `${n === 1 ? "person" : "people"} talking` +
+         (who.length ? `: ${who.join("; ")}` : "") + second + check;
+}
+window.describeSpeakerListening = describeSpeakerListening;
+
 function describeSpeakerDetection(det) {
+  if (det && det.listen && det.listen.used) return describeSpeakerListening(det.listen);
+  const notHeard = det && det.listen ? describeSpeakerListening(det.listen) : "";
+  return describeSpeakerPasses(det) + notHeard;
+}
+
+function describeSpeakerPasses(det) {
   if (!det || det.mode !== "auto" || !Array.isArray(det.passes)) return "";
   // Labels that held almost none of the talking are fragments of someone
   // else's voice; they were joined to that person rather than counted.

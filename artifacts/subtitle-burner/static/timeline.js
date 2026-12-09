@@ -2363,6 +2363,15 @@
       spkEl.title = dominantSp
         ? `${_spkLabel(dominantSp)} — click to reassign, rename or merge`
         : "No speaker on this phrase — click to set one";
+      // Marked when the two checks named different people for this line,
+      // or the listener was not sure. Picking a speaker (the same one
+      // included) settles it and the mark goes.
+      if (dominantSp && group.some((w) => w && w.spk_check)) {
+        spkEl.classList.add("check");
+        spkEl.textContent = _spkLabel(dominantSp) + " ?";
+        spkEl.title = `Probably ${_spkLabel(dominantSp)}, but the checks did not ` +
+          `agree on this line — play it, then click to confirm or change`;
+      }
       spkEl.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();

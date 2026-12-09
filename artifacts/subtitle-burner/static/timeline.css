@@ -1684,6 +1684,12 @@ body.tl-workspace-focus #tlPropsBtn { display: inline-flex; }
   opacity: .75;
 }
 .tl-phrase-row:hover .tl-phrase-spk.unknown { opacity: 1; }
+/* The checks did not agree on who said this line. */
+.tl-phrase-spk.check {
+  border-style: dashed;
+  border-color: #fbbf24;
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, .35);
+}
 
 .tl-spk-menu {
   position: fixed;
