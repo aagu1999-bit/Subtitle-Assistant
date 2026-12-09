@@ -3747,8 +3747,35 @@ def ass_timestamp(seconds: float) -> str:
 
 
 def group_words(words, group_size=3):
-    """Chunk the flat word list into groups of N."""
-    return [words[i : i + group_size] for i in range(0, len(words), group_size)]
+    """Chunk the flat word list into caption cards of up to N words.
+
+    A card never holds two people's words. It used to be a plain cut every
+    N words, so when one person finished on the second word of a card the
+    next person's first word was put on the end of it: on screen as one
+    caption, and in the transcript as one row under the first person's
+    name -- where reassigning the row dragged that word along with it.
+
+    The card breaks where the speaker changes. Words with no speaker never
+    force a break, so a transcript that has not been analysed is cut
+    exactly as before. static/app.js has the same rule (captionWordGroups)
+    for the transcript rows and the live preview, and a test holds the two
+    to the same answer.
+    """
+    size = max(1, int(group_size or 1))
+    groups: list = []
+    cur: list = []
+    who = None
+    for w in words or []:
+        spk = (w.get("speaker") if isinstance(w, dict) else None) or None
+        if cur and (len(cur) >= size or (spk and who and spk != who)):
+            groups.append(cur)
+            cur, who = [], None
+        cur.append(w)
+        if spk:
+            who = spk
+    if cur:
+        groups.append(cur)
+    return groups
 
 
 def _visible_len(ass_text: str) -> int:
@@ -4021,6 +4048,18 @@ def build_ass(words, style: dict, video_w: int, video_h: int, emoji_rules: dict 
     # turned it off in case they want raw Whisper timings for some reason.
     if smoothing_on:
         words = _smooth_word_timings(words)
+
+    # Cards break where the speaker changes, so who said each word has to be
+    # known BEFORE the words are grouped. Words normally arrive stamped; for
+    # the ones that do not, this is the same lookup the colouring below
+    # falls back on, done once and early. A speaker already on a word (a
+    # hand correction included) is never replaced.
+    if diarization and any(isinstance(w, dict) and not w.get("speaker")
+                           for w in words):
+        guessed = speaker_tidy.settle(assign_speakers_to_words(words, diarization))
+        words = [g if (isinstance(w, dict) and not w.get("speaker")
+                       and g.get("speaker")) else w
+                 for w, g in zip(words, guessed)]
 
     pos_x = video_w // 2
     pos_y = int(video_h * (pos_y_pct / 100.0))

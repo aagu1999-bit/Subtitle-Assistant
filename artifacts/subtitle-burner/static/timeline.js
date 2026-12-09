@@ -2043,7 +2043,7 @@
     transcriptWords = words;
     if (hint) {
       hint.textContent =
-        "Click a phrase to seek · edit text · × cuts the phrase · Shift+click a word to cut one · Double-click a word to rename.";
+        "Click a phrase to seek · edit text · × cuts the phrase · Shift+click a word to cut one · Double-click a word to rename · Right-click a word to change who said it.";
     }
     renderTranscriptWords(clip);
     updateTranscriptToolbar(clip);
@@ -2192,7 +2192,10 @@
   // a speaker, and a new speaker is that applied to a phrase -- which is
   // why the count can go down or up from here without the analyser being
   // told anything.
-  function openSpeakerMenu(anchorEl, clip, group, current, allWords) {
+  // `heading` says what is being moved: a whole row, or (from a right-click
+  // on one word) just that word -- the turn boundary is where the analyser
+  // is most often one word out, and a row-sized fix cannot reach it.
+  function openSpeakerMenu(anchorEl, clip, group, current, allWords, heading) {
     document.querySelectorAll(".tl-spk-menu").forEach((m) => m.remove());
 
     const menu = document.createElement("div");
@@ -2223,7 +2226,7 @@
 
     const head = document.createElement("p");
     head.className = "tl-spk-menu-head";
-    head.textContent = "This phrase is…";
+    head.textContent = heading || "This phrase is…";
     menu.appendChild(head);
 
     present.forEach((sp) => {
@@ -2315,8 +2318,11 @@
     const style = normalizeTlStyle((tl && tl.style) || {});
     const groupSize = Math.max(1, Math.min(5, Number(style.group_size) || 3));
 
-    for (let i = 0; i < transcriptWords.length; i += groupSize) {
-      const group = transcriptWords.slice(i, i + groupSize);
+    // A row is a caption card, and a card never holds two people's words
+    // (captionWordGroups in app.js): the row ends where the speaker does.
+    for (const card of window.captionWordGroups(transcriptWords, groupSize)) {
+      const i = card.from;
+      const group = card.words;
       if (!group.length) continue;
 
       const row = document.createElement("div");
@@ -2392,8 +2398,14 @@
         if (w.speaker) bits.push(_spkLabel(w.speaker));
         if (renamed) bits.push("renamed");
         if (fillers.has(abs)) bits.push("filler");
-        bits.push("⇧ cut · dbl-click rename");
+        bits.push("⇧ cut · dbl-click rename · right-click: who said it");
         sp.title = bits.join(" · ");
+        sp.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openSpeakerMenu(sp, clip, [w], w.speaker || "", transcriptWords,
+                          `“${displayWordText(clip, w)}” was said by…`);
+        });
         sp.addEventListener("click", (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -5437,8 +5449,11 @@
       liveCaptionEl.style.display = "none";
       return;
     }
-    const g0 = Math.floor(wi / groupSize) * groupSize;
-    const group = visible.slice(g0, g0 + groupSize);
+    // The same cards the render burns: they end where the speaker does.
+    const card = window.captionWordGroups(visible, groupSize)
+      .find((c) => wi >= c.from && wi < c.from + c.words.length);
+    const g0 = card ? card.from : wi;
+    const group = card ? card.words : [visible[wi]];
     const primary = style.primary_color || style.primary || "#FFFFFF";
     const highlight = style.highlight_color || style.highlight || "#FFE566";
     const font = style.font_name || style.font || "Anton";

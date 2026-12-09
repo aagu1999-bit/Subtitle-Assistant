@@ -2080,8 +2080,9 @@ function renderPhraseList(words) {
     }
   };
 
-  for (let i = 0; i < words.length; i += groupSize) {
-    const group = words.slice(i, i + groupSize);
+  for (const card of captionWordGroups(words, groupSize)) {
+    const i = card.from;
+    const group = card.words;
     if (!group.length) continue;
 
     insertGapsUpTo(group[0].start);
@@ -2690,6 +2691,35 @@ const reframeSwapBtn    = $("reframeSwapBtn");
 const reframeEnabled    = $("reframeEnabled");
 const reframeStatus     = $("reframeStatus");
 let _reframePollTimer = null;
+
+// One caption card: up to `size` words, and never two people's words.
+//
+// It used to be a plain cut every N words. When one person finished on the
+// second word of a card, the next person's first word was put on the end
+// of it -- one row under the first person's name, and reassigning the row
+// dragged that word along. The card now breaks where the speaker changes.
+// Words with no speaker never force a break. app.py's group_words is the
+// same rule for the burned captions; a test holds the two together.
+//
+// Returns [{from: index of the first word, words: [...]}].
+function captionWordGroups(words, size) {
+  const n = Math.max(1, Number(size) || 3);
+  const out = [];
+  let cur = null;
+  let who = "";
+  (words || []).forEach((w, i) => {
+    const sp = (w && w.speaker) || "";
+    if (!cur || cur.words.length >= n || (sp && who && sp !== who)) {
+      cur = { from: i, words: [] };
+      out.push(cur);
+      who = "";
+    }
+    cur.words.push(w);
+    if (sp) who = sp;
+  });
+  return out;
+}
+window.captionWordGroups = captionWordGroups;
 
 // What the detection actually did, in one line.
 //
