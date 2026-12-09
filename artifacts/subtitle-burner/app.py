@@ -2513,6 +2513,55 @@ def _segments_from_diar_annotation(ann) -> list[dict]:
     return segments
 
 
+# ---- Does the sound ever go quiet? -----------------------------------------
+#
+# People talking leave gaps: between sentences the level drops to the room.
+# A finished edit does not -- music runs under everything -- and neither
+# does a street. That matters here because the sensitive rungs of the
+# ladder split a voice on how it SOUNDS, and one person over the loud part
+# of a track sounds different from the same person over the quiet part.
+# Measured on the clip that was reported as four speakers: under 2% of it
+# fell 25 dB below its own loud level.
+#
+# So when the sound never goes quiet, "auto" does not climb. The normal
+# pass is the model's own tuning; the rungs above it were built to find a
+# quiet third voice in clean audio, and over a bed they find the music.
+_BED_QUIET_DB = -25.0          # "quiet" = this far under the clip's loud level
+_BED_QUIET_SHARE = 0.05        # less than this share of quiet = a bed
+_BED_MIN_SECONDS = 10.0        # too short to say either way below this
+
+
+def _sound_bed(waveform, sr) -> dict | None:
+    """{"quiet_share": 0..1, "bed": bool}, or None when it cannot tell."""
+    try:
+        import numpy as np
+        if waveform is None or not sr:
+            return None
+        x = waveform.numpy() if hasattr(waveform, "numpy") else np.asarray(waveform)
+        x = np.asarray(x, dtype=np.float32).reshape(-1)
+        if len(x) < int(_BED_MIN_SECONDS * sr):
+            return None
+        win = max(1, int(0.05 * sr))
+        n = len(x) // win
+        rms = np.sqrt((x[:n * win].reshape(n, win) ** 2).mean(axis=1))
+        loud = float(np.percentile(rms, 95))
+        if loud <= 1e-4:
+            return None                  # silence; nothing to judge
+        quiet = float((rms < loud * 10 ** (_BED_QUIET_DB / 20.0)).mean())
+        return {"quiet_share": round(quiet, 3), "bed": quiet < _BED_QUIET_SHARE}
+    except Exception:                    # noqa: BLE001
+        return None
+
+
+# With the people in the picture counted, a SHORT clip is listened to with
+# a limit: everyone seen, plus one voice off camera. The model then joins
+# the voices that sound most alike itself, which is a better merge than any
+# rule applied afterwards. Only short clips, because a handful of frames
+# covers thirty seconds and does not cover an hour: on a long video the
+# picture stays a tie-break (see _choose_auto_result).
+_PICTURE_LIMIT_MAX_SECONDS = 180.0
+
+
 # The ladder "auto" climbs. Order matters: it stops as soon as two rungs
 # agree, so the cheap, conservative one goes first.
 _DIARIZATION_AUTO_LADDER = ("normal", "split", "split_more")
@@ -2837,10 +2886,39 @@ def diarize_audio(
         # anyway would be slower and would ignore what they said.
         if name == "auto" and call_kwargs.get("num_speakers"):
             name = "normal"
-        ladder = _DIARIZATION_AUTO_LADDER if name == "auto" else (name,)
+        auto = name == "auto"
+        ladder = _DIARIZATION_AUTO_LADDER if auto else (name,)
 
         waveform, sr = _load_wav_waveform(audio_path)
         device = _diarization_device_resolved or "unknown"
+
+        try:
+            seen = int(seen_people) if (auto and seen_people) else None
+        except (TypeError, ValueError):
+            seen = None
+        # Two more witnesses, consulted only when working the count out.
+        bed = _sound_bed(waveform, sr) if auto else None
+        if bed and bed["bed"]:
+            # Music or noise under the voices throughout: do not climb.
+            ladder = ladder[:1]
+            print(f"[diarize] the sound never goes quiet "
+                  f"({bed['quiet_share']:.0%} quiet); normal pass only",
+                  flush=True)
+        try:
+            length = (float(waveform.shape[-1]) / float(sr)
+                      if waveform is not None and sr else
+                      max((float(w.get("end") or 0) for w in (words or [])
+                           if isinstance(w, dict)), default=0.0))
+        except Exception:                        # noqa: BLE001
+            length = 0.0
+        user_ceiling = call_kwargs.get("max_speakers")
+        picture_limit = None
+        if auto and seen and not user_ceiling \
+                and 0 < length <= _PICTURE_LIMIT_MAX_SECONDS:
+            picture_limit = seen + 1
+            call_kwargs["max_speakers"] = picture_limit
+            print(f"[diarize] {seen} people in the picture; listening for "
+                  f"at most {picture_limit}", flush=True)
         passes: list[dict] = []
         lost: list[str] = []
         for i, level in enumerate(ladder):
@@ -2866,7 +2944,7 @@ def diarize_audio(
             elapsed = time.time() - t0
             labels = _speaker_count(segs)
             folded: list = []
-            if len(ladder) > 1:
+            if auto:
                 # Working the count out: count the people, not the labels,
                 # and give each fragment back to whoever it was carved from.
                 # A single pass the user asked for by name is left exactly
@@ -2876,10 +2954,12 @@ def diarize_audio(
                 segs, by_words = _speakers_the_words_keep(segs, words)
                 folded = folded + by_words
             n = _speaker_count(segs)
-            ceiling = call_kwargs.get("max_speakers")
+            ceiling = user_ceiling
             # Reaching the ceiling means "stopped here", not "counted this
-            # many". See _choose_auto_result.
-            capped = bool(len(ladder) > 1 and ceiling and n >= int(ceiling))
+            # many". See _choose_auto_result. Only a ceiling YOU set: the
+            # picture's limit already allows for one voice more than the
+            # people seen, so reaching it is an answer, not a cut-off.
+            capped = bool(auto and ceiling and n >= int(ceiling))
             print(f"[diarize] pass {i + 1}/{len(ladder)} '{level}': "
                   f"{n} speaker(s)"
                   + (f" ({labels} labels, {len(folded)} fragment(s) folded)"
@@ -2906,14 +2986,9 @@ def diarize_audio(
                 # Two rungs agree. A third could only cost time.
                 break
 
-        try:
-            seen = int(seen_people) if seen_people else None
-        except (TypeError, ValueError):
-            seen = None
-        pick, confidence = _choose_auto_result(
-            passes, seen if len(ladder) > 1 else None)
+        pick, confidence = _choose_auto_result(passes, seen)
         chosen = passes[pick]
-        if len(ladder) > 1:
+        if auto:
             # Number the people in the order they first speak. The model's
             # own numbering is arbitrary and, once fragments are folded,
             # has holes in it -- which is how the first voice in a
@@ -2929,22 +3004,24 @@ def diarize_audio(
                 chosen["breakdown"] = _speaker_breakdown(chosen["_segments"])
         if isinstance(report, dict):
             report.update({
-                "mode": "auto" if len(ladder) > 1 else "fixed",
+                "mode": "auto" if auto else "fixed",
                 "confidence": confidence,
                 "chosen": {"sensitivity": chosen["sensitivity"],
                            "speaker_count": chosen["speaker_count"]},
                 # What the chosen pass folded away, so "2 people" can be
                 # read next to "4 short fragments joined to them".
                 "folded": chosen.get("folded") or [],
-                "ceiling": call_kwargs.get("max_speakers"),
+                "ceiling": user_ceiling,
                 # What else was consulted, so the answer can be checked.
-                "seen_people": seen if len(ladder) > 1 else None,
-                "checked_against_words": bool(len(ladder) > 1 and words),
+                "seen_people": seen,
+                "picture_limit": picture_limit,
+                "sound_bed": bool(bed and bed["bed"]) if bed else None,
+                "checked_against_words": bool(auto and words),
                 "passes": [{k: v for k, v in p.items() if k != "_segments"}
                            for p in passes],
                 "lost_passes": lost,
             })
-        if len(ladder) > 1:
+        if auto:
             print(f"[diarize] auto: {chosen['speaker_count']} speaker(s) from "
                   f"'{chosen['sensitivity']}' ({confidence}) after "
                   f"{len(passes)} pass(es)", flush=True)
@@ -27501,16 +27578,16 @@ def _clip_brief_path(job_id: str) -> Path:
 
 
 def _people_seen(job_id: str | None) -> int | None:
-    """How many people the picture shows, or None when nothing has looked.
+    """How many people the picture shows IN THE CONVERSATION, or None when
+    nothing has looked. A crowd in a cutaway is not counted.
 
     None, not 0, for "nobody on screen": a voice-over has no faces and any
     number of voices, so an empty picture says nothing about the count.
     """
     try:
-        people = (_job_clip_brief(job_id) or {}).get("people")
+        return clip_brief.people_in_conversation(_job_clip_brief(job_id))
     except Exception:                            # noqa: BLE001
         return None
-    return len(people) if isinstance(people, list) and people else None
 
 
 def _job_clip_brief(job_id: str | None) -> dict | None:

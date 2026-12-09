@@ -50,6 +50,45 @@ GRAPHICS = ("burned_captions", "lower_third", "watermark", "letterbox",
             "picture_in_picture", "split_screen")
 
 
+# ---- who is in the conversation ---------------------------------------------
+
+def people_in_conversation(brief: dict | None) -> int | None:
+    """How many of the people seen are part of the talking, or None.
+
+    Not everyone in the picture is in the conversation. A crowd in a
+    cutaway and a passer-by behind the guest are people the model lists
+    (it is asked for everyone it sees) and none of them will ever own a
+    voice. Counted here: anyone not marked a bystander who appears in at
+    least one frame that is not b-roll -- or in no frame at all, when the
+    model named them without placing them, since that is no evidence
+    against.
+
+    None when nothing has looked, or nobody is on screen: a voice-over has
+    no faces and any number of voices, so an empty picture says nothing.
+    """
+    if not isinstance(brief, dict):
+        return None
+    people = brief.get("people")
+    if not isinstance(people, list) or not people:
+        return None
+    frames = [f for f in (brief.get("frames") or []) if isinstance(f, dict)]
+    placed, in_shot = set(), set()
+    for f in frames:
+        ids = [str(x) for x in (f.get("people") or [])]
+        placed.update(ids)
+        if f.get("shot") != "broll":
+            in_shot.update(ids)
+    n = 0
+    for p in people:
+        if not isinstance(p, dict) or p.get("role_guess") == "bystander":
+            continue
+        pid = str(p.get("id") or "")
+        if pid in placed and pid not in in_shot:
+            continue                     # only ever seen in a cutaway
+        n += 1
+    return n or None
+
+
 # ---- which frames -----------------------------------------------------------
 
 def frame_times(duration: float, cuts: list | None = None,

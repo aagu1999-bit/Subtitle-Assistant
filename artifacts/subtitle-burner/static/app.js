@@ -2740,20 +2740,33 @@ function describeSpeakerDetection(det) {
     (nFold ? ` · ${nFold} short fragment${nFold === 1 ? "" : "s"} joined to the nearest speaker` : "") +
     (nWords ? ` · ${nWords} stray voice${nWords === 1 ? "" : "s"} that never held a sentence ` +
               `(music or a slip) joined to the nearest speaker` : "");
+  // The picture set a limit on a short clip: everyone seen, plus one
+  // voice off camera.
+  const seenN = Number(det.seen_people) || 0;
+  const limit = det.picture_limit
+    ? ` · listened for at most ${det.picture_limit}: the picture shows ` +
+      `${seenN} ${seenN === 1 ? "person" : "people"} talking`
+    : "";
   // Stopped at the limit is not the same as counted. Say which it was.
   if (det.confidence === "capped") {
     return ` — this is your limit of ${det.ceiling}, not a count: it would ` +
            `have gone higher. Set Speakers to Auto, or pick the real number` + fold;
   }
   const counts = det.passes.map((p) => p.speaker_count);
-  if (det.passes.length < 2) return fold;
+  if (det.passes.length < 2) {
+    // One pass on purpose: the sound never goes quiet, and the sensitive
+    // passes split a voice on the music under it.
+    const bed = det.sound_bed
+      ? " — music or noise runs under the voices, so only the normal pass was used" : "";
+    return bed + fold + limit;
+  }
   // The picture was the tie-break: the sensitive passes agreed on more
   // voices than there are people to be seen, so the normal pass was kept.
   if (det.confidence === "picture") {
     const seen = Number(det.seen_people) || 0;
     return ` — the sensitive passes heard ${Math.max(...counts)} voices, but the ` +
            `picture shows ${seen} ${seen === 1 ? "person" : "people"}, so this is ` +
-           `the normal pass` + fold;
+           `the normal pass` + fold + limit;
   }
   // Plain words. "split_more found 4" is the parameter name leaking out.
   const WORDS = { normal: "normal", split: "sensitive",
@@ -2764,10 +2777,10 @@ function describeSpeakerDetection(det) {
                 `${p.capped ? "at least " : ""}${p.speaker_count}`)
     .join(", ");
   const agreed = new Set(counts).size === 1;
-  if (agreed) return ` — held steady across ${det.passes.length} passes` + fold;
+  if (agreed) return ` — held steady across ${det.passes.length} passes` + fold + limit;
   const doubt = det.confidence === "uncertain"
     ? " — the passes disagreed, so this is the normal pass; treat it as a best guess" : "";
-  return ` — ${others}${doubt}` + fold;
+  return ` — ${others}${doubt}` + fold + limit;
 }
 window.describeSpeakerDetection = describeSpeakerDetection;
 
