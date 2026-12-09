@@ -53,6 +53,7 @@ import hyperframes_slots  # noqa: E402
 import path_suggest  # noqa: E402
 import cast as cast_rules  # noqa: E402
 import type_profile  # noqa: E402
+import speaker_tidy  # noqa: E402
 
 # ---- Local env auto-load ----
 # Loads KEY=VALUE pairs from .env / .env.local in the project root so Flask
@@ -2552,6 +2553,11 @@ def _speaker_count(segments: list) -> int:
 # speaking around them rather than left as "Speaker 5" on four words.
 _DIARIZATION_MIN_SPEAKER_SHARE = 0.04     # of all the speech in the audio
 _DIARIZATION_MIN_SPEAKER_SECONDS = 60.0   # or a full minute, in a long one
+# A share is a poor test on its own in a SHORT clip. Thirty seconds holds
+# about fifteen of talking, and four percent of that is six tenths of a
+# second: a cough passed. Nobody has said anything in under a second, so
+# that is the least a person can hold whatever the share works out to.
+_DIARIZATION_MIN_PERSON_SECONDS = 1.0
 
 
 def _speaker_seconds(segments: list) -> dict:
@@ -2581,9 +2587,55 @@ def _substantial_speakers(segments: list) -> list:
     whole = sum(totals.values()) or 1.0
     ranked = sorted(totals, key=lambda k: (-totals[k], str(k)))
     kept = [k for k in ranked
-            if totals[k] / whole >= _DIARIZATION_MIN_SPEAKER_SHARE
-            or totals[k] >= _DIARIZATION_MIN_SPEAKER_SECONDS]
+            if totals[k] >= _DIARIZATION_MIN_PERSON_SECONDS
+            and (totals[k] / whole >= _DIARIZATION_MIN_SPEAKER_SHARE
+                 or totals[k] >= _DIARIZATION_MIN_SPEAKER_SECONDS)]
     return kept or ranked[:1]
+
+
+def _speakers_the_words_keep(segments: list, words: list | None) -> tuple:
+    """Check one pass against the transcript. Returns (segments, folded).
+
+    The analyser hears sound; the transcript knows where the phrases are.
+    A voice that only ever turns up for a word or two in the middle of
+    somebody else's sentence, or that never says a word at all (music, a
+    sound effect, a laugh), is not a person -- see speaker_tidy. Such a
+    voice is folded into whoever was speaking around it, and a stray
+    half-second of a REAL speaker inside another's sentence is handed back.
+
+    Left alone when there is too little transcript to judge by: no words,
+    or so few labelled ones that the transcript is not a witness.
+    """
+    if not words or not segments:
+        return segments, []
+    stamped = assign_speakers_to_words(
+        [dict(w) for w in words if isinstance(w, dict)], segments)
+    if not speaker_tidy.enough_to_judge(stamped):
+        return segments, []
+    settled = speaker_tidy.tidy(stamped)
+    keep = speaker_tidy.people(settled)
+    if not keep:
+        return segments, []
+    segs, _moved = speaker_tidy.follow_words(segments, settled)
+    segs, folded = _fold_minor_speakers(segs, keep)
+    # A voice can also vanish entirely by having every one of its segments
+    # handed back. Report it beside the folded ones: it was a label the
+    # model gave out and it is not in the count, which is the same fact.
+    before = _speaker_seconds(segments)
+    whole = sum(before.values()) or 1.0
+    gone = set(before) - {s["speaker"] for s in segs} - {f["id"] for f in folded}
+    for spk in sorted(gone, key=lambda k: -before[k]):
+        longest = max((s for s in segments if s.get("speaker") == spk),
+                      key=lambda s: float(s["end"]) - float(s["start"]))
+        mid = (float(longest["start"]) + float(longest["end"])) / 2.0
+        into = next((s["speaker"] for s in segs
+                     if float(s["start"]) <= mid <= float(s["end"])), None)
+        folded.append({"id": spk, "speech_sec": round(before[spk], 1),
+                       "speech_pct": round(100.0 * before[spk] / whole, 1),
+                       "into": into})
+    for f in folded:
+        f["why"] = "words"
+    return segs, folded
 
 
 def _fold_minor_speakers(segments: list, keep) -> tuple:
@@ -2651,10 +2703,22 @@ def _fold_minor_speakers(segments: list, keep) -> tuple:
     return out, folded
 
 
-def _choose_auto_result(passes: list) -> tuple[int, str]:
+def _choose_auto_result(passes: list, seen: int | None = None) -> tuple[int, str]:
     """Pick the count to trust from the ladder's results.
 
-    Returns (index of the winning pass, "stable" | "uncertain" | "capped").
+    Returns (index of the winning pass,
+             "stable" | "uncertain" | "capped" | "picture").
+
+    *seen* is how many people the picture shows, when something has looked
+    (None when nothing has). It is a second witness, used one way only: two
+    SENSITIVE rungs agreeing with each other is weak evidence -- both split
+    voices more readily than the model was tuned to, and over music both
+    will split the same person the same way. So when they agree on more
+    people than the picture can account for (everyone seen, plus one voice
+    off camera) and the normal rung's count is one the picture CAN account
+    for, the normal rung wins and the answer says why. The picture never
+    raises a count and never overrules the normal rung: a crowd in a
+    cutaway, or a guest who is only heard, must not change the answer.
 
     The rule, and why: a count that survives a change of sensitivity is
     evidence; a count from a single run is a guess. So two rungs agreeing
@@ -2688,6 +2752,9 @@ def _choose_auto_result(passes: list) -> tuple[int, str]:
             # number of people, so the count is not in question -- but the
             # gentler tuning carved that audio less aggressively, and its
             # segments are the ones worth keeping.
+            if seen and i - 1 >= 1 and not capped[0] \
+                    and counts[i] > int(seen) + 1 >= counts[0]:
+                return 0, "picture"
             return i - 1, "stable"
     # Non-adjacent agreement (e.g. 3, 4, 3) still counts as holding.
     for i, c in enumerate(counts):
@@ -2706,6 +2773,8 @@ def diarize_audio(
     sensitivity: str | None = None,
     report: dict | None = None,
     on_pass=None,
+    words: list | None = None,
+    seen_people: int | None = None,
 ) -> list[dict]:
     """Run pyannote speaker diarization and return a list of segments:
     [{start, end, speaker}]  where speaker is "SPEAKER_00", "SPEAKER_01", ...
@@ -2731,6 +2800,12 @@ def diarize_audio(
     *report*, if given, is filled with what each pass found -- including a
     per-speaker breakdown, which is the half that makes the number
     believable. *on_pass(i, total, sensitivity)* reports progress.
+
+    *words* is the transcript of the same audio, on the same clock, when
+    there is one. With it, "auto" checks each pass against the phrases: a
+    voice that never holds a phrase of its own is not counted. *seen_people*
+    is how many people the picture shows; see _choose_auto_result. Neither
+    is used when you chose the count or the sensitivity yourself.
     """
     import torch
 
@@ -2798,6 +2873,8 @@ def diarize_audio(
                 # as the model returned it.
                 segs, folded = _fold_minor_speakers(
                     segs, _substantial_speakers(segs))
+                segs, by_words = _speakers_the_words_keep(segs, words)
+                folded = folded + by_words
             n = _speaker_count(segs)
             ceiling = call_kwargs.get("max_speakers")
             # Reaching the ceiling means "stopped here", not "counted this
@@ -2829,7 +2906,12 @@ def diarize_audio(
                 # Two rungs agree. A third could only cost time.
                 break
 
-        pick, confidence = _choose_auto_result(passes)
+        try:
+            seen = int(seen_people) if seen_people else None
+        except (TypeError, ValueError):
+            seen = None
+        pick, confidence = _choose_auto_result(
+            passes, seen if len(ladder) > 1 else None)
         chosen = passes[pick]
         if len(ladder) > 1:
             # Number the people in the order they first speak. The model's
@@ -2855,6 +2937,9 @@ def diarize_audio(
                 # read next to "4 short fragments joined to them".
                 "folded": chosen.get("folded") or [],
                 "ceiling": call_kwargs.get("max_speakers"),
+                # What else was consulted, so the answer can be checked.
+                "seen_people": seen if len(ladder) > 1 else None,
+                "checked_against_words": bool(len(ladder) > 1 and words),
                 "passes": [{k: v for k, v in p.items() if k != "_segments"}
                            for p in passes],
                 "lost_passes": lost,
@@ -3009,6 +3094,8 @@ def analyze_reframe(
     sensitivity: str | None = None,
     face_sample_fps: float | None = None,
     progress_cb=None,
+    words: list | None = None,
+    seen_people: int | None = None,
 ) -> dict:
     """End-to-end analysis: diarization + face tracking + overlap detection.
 
@@ -3080,6 +3167,8 @@ def analyze_reframe(
             max_speakers=max_speakers,
             report=detection,
             on_pass=_diar_pass_cb,
+            words=words,
+            seen_people=seen_people,
         )
 
     def _run_faces():
@@ -7123,6 +7212,10 @@ def analyze_reframe_job(
             max_speakers=max_speakers,
             sensitivity=sensitivity,
             progress_cb=_progress,
+            # The two other witnesses to how many people there are: what
+            # was said, and what the picture shows.
+            words=jobs[job_id].get("words") or None,
+            seen_people=_people_seen(job_id),
         )
         cache_path = UPLOAD_DIR / f"{job_id}_reframe.json"
         cache_path.write_text(json.dumps(result), encoding="utf-8")
@@ -14062,7 +14155,7 @@ def _spoken_with_fixes(job_id: str, diar: list) -> list:
     """
     job = jobs.get(job_id) or {}
     spoken = [dict(w) for w in (job.get("words") or []) if isinstance(w, dict)]
-    spoken = assign_speakers_to_words(spoken, diar)
+    spoken = speaker_tidy.settle(assign_speakers_to_words(spoken, diar))
     _apply_speaker_fixes(spoken, _load_speaker_fixes(job_id))
     return spoken
 
@@ -14085,7 +14178,9 @@ def _stamp_job_speakers(job_id: str, diarization: list | None = None) -> int:
     words = job.get("words") or []
     if not words or not diar:
         return 0
-    stamped = assign_speakers_to_words(words, diar)
+    # Phrase by phrase: a change of speaker for a word or two in the middle
+    # of a sentence is the analyser slipping, not a second person talking.
+    stamped = speaker_tidy.settle(assign_speakers_to_words(words, diar))
     # Hand corrections win over a fresh diarization, always. This is the
     # only place that replays them, so every stamping path -- per-source,
     # whole-edit, and anything added later -- preserves them for free.
@@ -27364,6 +27459,19 @@ _CLIP_BRIEF_LOCKS_GUARD = threading.Lock()
 
 def _clip_brief_path(job_id: str) -> Path:
     return UPLOAD_DIR / f"{job_id}_brief.json"
+
+
+def _people_seen(job_id: str | None) -> int | None:
+    """How many people the picture shows, or None when nothing has looked.
+
+    None, not 0, for "nobody on screen": a voice-over has no faces and any
+    number of voices, so an empty picture says nothing about the count.
+    """
+    try:
+        people = (_job_clip_brief(job_id) or {}).get("people")
+    except Exception:                            # noqa: BLE001
+        return None
+    return len(people) if isinstance(people, list) and people else None
 
 
 def _job_clip_brief(job_id: str | None) -> dict | None:

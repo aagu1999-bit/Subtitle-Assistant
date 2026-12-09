@@ -2091,7 +2091,12 @@
           const extra = [];
           if (fixed) extra.push(`${fixed} word${fixed === 1 ? "" : "s"} you set`);
           if (blank) extra.push(`${blank} unassigned`);
-          el.textContent = `✓ ${n} speaker${n === 1 ? "" : "s"}${faceNote}`
+          // How the count was reached, in the same words the Ingest panel
+          // uses. A bare number cannot be checked; "normal found 2,
+          // sensitive found 4" can.
+          const how = (typeof window.describeSpeakerDetection === "function")
+            ? window.describeSpeakerDetection(data.stats.speaker_detection) : "";
+          el.textContent = `✓ ${n} speaker${n === 1 ? "" : "s"}${faceNote}${how}`
             + (extra.length ? ` · ${extra.join(" · ")}` : "");
           el.title = extra.length
             ? "Click a speaker pill in the transcript to reassign a phrase."

@@ -7023,9 +7023,13 @@ def spk_job(app_mod, tmp_path, monkeypatch):
     app_mod._db_init()
     app_mod.jobs["spk"] = {
         "status": "awaiting_edit",
+        # Each word is its own sentence. Four people trading single words
+        # with no pause and no full stop is not something anybody says, and
+        # stamping now reads it as one phrase with one speaker (see
+        # speaker_tidy); a turn that ends at a full stop is a turn.
         "words": [{"word": w, "start": i * 1.0, "end": i * 1.0 + 0.9,
                    "speaker": f"SPEAKER_0{i % 4}"}
-                  for i, w in enumerate("a b c d e f g h".split())],
+                  for i, w in enumerate("a. b. c. d. e. f. g. h.".split())],
     }
     try:
         yield "spk"

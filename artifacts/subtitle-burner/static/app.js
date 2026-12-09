@@ -2701,10 +2701,15 @@ function describeSpeakerDetection(det) {
   if (!det || det.mode !== "auto" || !Array.isArray(det.passes)) return "";
   // Labels that held almost none of the talking are fragments of someone
   // else's voice; they were joined to that person rather than counted.
-  const nFold = Array.isArray(det.folded) ? det.folded.length : 0;
-  const fold = nFold
-    ? ` · ${nFold} short fragment${nFold === 1 ? "" : "s"} joined to the nearest speaker`
-    : "";
+  // Others were checked against the transcript: a voice that never holds a
+  // sentence of its own (music, a sound effect, a slip mid-sentence).
+  const folded = Array.isArray(det.folded) ? det.folded : [];
+  const nWords = folded.filter((f) => f && f.why === "words").length;
+  const nFold = folded.length - nWords;
+  const fold =
+    (nFold ? ` · ${nFold} short fragment${nFold === 1 ? "" : "s"} joined to the nearest speaker` : "") +
+    (nWords ? ` · ${nWords} stray voice${nWords === 1 ? "" : "s"} that never held a sentence ` +
+              `(music or a slip) joined to the nearest speaker` : "");
   // Stopped at the limit is not the same as counted. Say which it was.
   if (det.confidence === "capped") {
     return ` — this is your limit of ${det.ceiling}, not a count: it would ` +
@@ -2712,6 +2717,14 @@ function describeSpeakerDetection(det) {
   }
   const counts = det.passes.map((p) => p.speaker_count);
   if (det.passes.length < 2) return fold;
+  // The picture was the tie-break: the sensitive passes agreed on more
+  // voices than there are people to be seen, so the normal pass was kept.
+  if (det.confidence === "picture") {
+    const seen = Number(det.seen_people) || 0;
+    return ` — the sensitive passes heard ${Math.max(...counts)} voices, but the ` +
+           `picture shows ${seen} ${seen === 1 ? "person" : "people"}, so this is ` +
+           `the normal pass` + fold;
+  }
   // Plain words. "split_more found 4" is the parameter name leaking out.
   const WORDS = { normal: "normal", split: "sensitive",
                   split_more: "most sensitive", merge: "merged" };
